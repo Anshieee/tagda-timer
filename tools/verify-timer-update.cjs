@@ -35,7 +35,7 @@ const engine = process.argv[2] === 'firefox' ? firefox : chromium;
   const browser = await engine.launch({ headless: true });
   try {
     // Service workers intentionally enabled: blocking them hid this regression.
-    const context = await browser.newContext({ serviceWorkers: 'allow' });
+    const context = await browser.newContext({ serviceWorkers: 'allow', reducedMotion: 'no-preference' });
     const page = await context.newPage();
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -74,7 +74,7 @@ const engine = process.argv[2] === 'firefox' ? firefox : chromium;
     assert.equal(await page.evaluate(async () => (await import('/js/version.js')).APP_VERSION), version);
     assert.equal(await page.evaluate(() => tagdatimer.solves.some(solve => solve.id === 'update-fixture')), true);
     await page.evaluate(() => {
-      for (const [key, value] of Object.entries({ inspection: false, holdTime: 0, confirmShortSolves: false, soundOnPB: false })) tagdatimer.setSetting(key, value);
+      for (const [key, value] of Object.entries({ inspection: false, holdTime: 0, confirmShortSolves: false, soundOnPB: false, motion: 'full' })) tagdatimer.setSetting(key, value);
     });
     const solved = await page.evaluate(() => tagdatimer.scramble.scramble);
     await page.keyboard.press('Space');
@@ -85,14 +85,17 @@ const engine = process.argv[2] === 'firefox' ? firefox : chromium;
     const result = await page.evaluate(() => ({
       scramble: tagdatimer.solves.at(-1).scramble,
       children: document.querySelector('#scramble-text').children.length,
+      text: document.querySelector('#scramble-text').textContent,
+      next: tagdatimer.scramble.scramble,
       delays: getComputedStyle(document.querySelector('#scramble-zone')).transitionDelay,
       durations: getComputedStyle(document.querySelector('#scramble-zone')).transitionDuration.split(',').map(value => parseFloat(value) * 1000),
     }));
     assert.equal(result.scramble, solved);
-    assert.equal(result.children, 0, 'no staggered move reveal after the cached upgrade');
+    assert.equal(result.text, result.next);
+    assert.equal(result.children, result.next.trim().split(/\s+/).length, 'per-move reveal after the cached upgrade');
     assert.ok(result.durations.every(ms => ms <= 160));
     assert.ok(result.delays.split(',').every(value => parseFloat(value) === 0));
-    console.log(`PASS (${engine.name()}): version bump replaces cached code, preserves solves, and restores instant scramble text`);
+    console.log(`PASS (${engine.name()}): version bump replaces cached code, preserves solves, and restores the scramble reveal`);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

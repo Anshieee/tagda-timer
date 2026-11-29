@@ -23,7 +23,7 @@ const engine = process.argv[3] === 'firefox' ? firefox : chromium;
       window.scrambleEffects = [];
       const animate = Element.prototype.animate;
       Element.prototype.animate = function(frames, options) {
-        if (this.closest('#scramble-text')) scrambleEffects.push(frames);
+        if (this.closest('#scramble-text')) scrambleEffects.push({ frames, delay: options?.delay });
         return animate.call(this, frames, options);
       };
     });
@@ -52,19 +52,26 @@ const engine = process.argv[3] === 'firefox' ? firefox : chromium;
     const reveal = await page.evaluate(() => {
       const panel = getComputedStyle(document.querySelector('#scramble-zone'));
       return {
-        obscuresMoves: scrambleEffects.some(frames => frames.some(frame =>
-          (frame.opacity !== undefined && Number(frame.opacity) < 1) ||
-          (frame.filter && frame.filter !== 'none'))),
+        blurDelays: scrambleEffects.filter(({ frames }) => frames[0]?.filter === 'blur(6px)')
+          .map(({ delay }) => delay),
         durations: panel.transitionDuration.split(',').map(value => parseFloat(value) * 1000),
         delays: panel.transitionDelay.split(',').map(value => parseFloat(value)),
         textMatches: document.querySelector('#scramble-text').textContent === tagdatimer.scramble.scramble,
       };
     });
-    assert.equal(reveal.obscuresMoves, false, 'ready scrambles must not wait behind a blur or opacity stagger');
+    assert.deepEqual(reveal.blurDelays.slice(0, 3), [0, 22, 44], 'full motion reveals individual moves in order');
     assert.ok(reveal.durations.every(ms => ms <= 160), 'panels must return within 160ms');
     assert.ok(reveal.delays.every(delay => delay === 0), 'panel return must start immediately');
     assert.equal(reveal.textMatches, true);
-    console.log('PASS: next scramble stays readable throughout its motion, panels return without delay, and solves retain the correct scramble');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const reduced = await page.evaluate(async () => {
+      scrambleEffects.length = 0;
+      await tagdatimer.nextScramble();
+      return scrambleEffects.length;
+    });
+    assert.equal(reduced, 0, 'system reduced motion skips scramble animations');
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    console.log('PASS: staggered blur returns with full motion, copyable notation stays intact, and reduced motion skips the effect');
     await page.evaluate(() => {
       document.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', key: ' ', repeat: true, bubbles: true }));
       document.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', key: ' ', bubbles: true }));
@@ -143,6 +150,35 @@ const engine = process.argv[3] === 'firefox' ? firefox : chromium;
         `live display overshot: ${JSON.stringify(sample)}`);
     }
     console.log('PASS: 10 real keyboard solves with 35ms rendering stalls; live digits never exceed the final time');
+
+    let releaseWorker;
+    const holdWorker = new Promise(resolve => { releaseWorker = resolve; });
+    await page.route('**/js/solve-records.worker.js', async route => {
+      await holdWorker;
+      await route.continue();
+    });
+    const requestedWorker = page.waitForRequest('**/js/solve-records.worker.js');
+    try {
+      const solvedScramble = await page.evaluate(() => {
+        tagdatimer.solves = Array.from({ length: 10_000 }, (_, i) => ({
+          id: `long-session-${i}`, sessionId: tagdatimer.session.id, event: '333', mode: 'wca',
+          timeMs: 8000 + i % 3000, penalty: 'none', createdAt: i,
+        }));
+        window.recordedSolve = tagdatimer.recordSolve({ timeMs: 7500 });
+        return tagdatimer.scramble.scramble;
+      });
+      await requestedWorker;
+      await page.waitForFunction(old => tagdatimer.scramble.scramble !== old, solvedScramble, { timeout: 3000 });
+      const recorded = await page.evaluate(async () => {
+        const { Solves } = await import('/js/db.js');
+        return Solves.get(tagdatimer.solves.at(-1).id);
+      });
+      assert.equal(recorded.scramble, solvedScramble);
+      console.log('PASS: a 10,000-solve session saves the attempt and displays the next scramble while the average worker is still loading');
+    } finally {
+      releaseWorker();
+    }
+    await page.evaluate(() => window.recordedSolve);
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

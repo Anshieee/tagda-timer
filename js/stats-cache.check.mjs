@@ -118,3 +118,22 @@ test('the history columns are copies, not the cache', () => {
   s.mean = -1;
   assert.deepStrictEqual(stats.summarize(list), refSummarize(list));
 });
+
+test('long windows match a full sort after an append and an old penalty edit', () => {
+  const list = Array.from({ length: 1600 }, (_, i) => ({
+    timeMs: 6000.25 + (i * 9283) % 9000,
+    penalty: i % 23 === 0 ? 'DNF' : i % 19 === 0 ? '+2' : 'none',
+  }));
+  const n = 1000;
+  const appended = { timeMs: 6123.75, penalty: 'none' };
+  for (const penalty of ['+2', 'DNF']) {
+    list[450] = { ...list[450], penalty };
+    assert.deepStrictEqual(stats.bestAvg(list, n), refBestAvg(list, n));
+    assert.deepStrictEqual(stats.rollingSeries(list, n), refRolling(list, n));
+    const prev = refBestAvg(list, n).value;
+    const next = refBestAvg([...list, appended], n).value;
+    assert.deepStrictEqual(stats.averageRecordImprovements(list, appended, [n]),
+      next < prev ? [['ao1000', next]] : []);
+    assert.deepStrictEqual(stats.rollingSeries([...list, appended], n), refRolling([...list, appended], n));
+  }
+});
