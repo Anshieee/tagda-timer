@@ -71,14 +71,50 @@ export function averageOfRange(e, from, to) {
   if (dnfs > t) return DNF;
 
   win.sort((a, b) => a - b);
+  return averageOfSorted(win, t);
+}
 
-  const hi = n - t;
+function averageOfSorted(win, trim) {
+  const hi = win.length - trim;
   let sum = 0;
-  for (let i = t; i < hi; i++) {
+  for (let i = trim; i < hi; i++) {
     if (win[i] === DNF) return DNF;
     sum += win[i];
   }
-  return sum / (hi - t);
+  return sum / (hi - trim);
+}
+
+function lowerBound(sorted, value) {
+  let lo = 0, hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (sorted[mid] < value) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** Reuse the sort across consecutive windows. Sum in the usual sorted order
+ * so fractional and imported results round the same way as a single window. */
+function windowAverages(e, n) {
+  if (n < 25 || e.length <= n || !e.every(v => Number.isFinite(v) || v === DNF)) {
+    return from => averageOfRange(e, from, from + n);
+  }
+  const trim = trimCount(n);
+  let sorted, last = -2;
+  return from => {
+    if (from !== last + 1) {
+      sorted = e.slice(from, from + n).sort((a, b) => a - b);
+    } else {
+      const removed = e[last], added = e[from + n - 1];
+      if (removed !== added) {
+        sorted.splice(lowerBound(sorted, removed), 1);
+        sorted.splice(lowerBound(sorted, added), 0, added);
+      }
+    }
+    last = from;
+    return averageOfSorted(sorted, trim);
+  };
 }
 
 /** WCA average of the given effective times. */
@@ -229,14 +265,27 @@ export function bestAvg(solves, n) {
 
   // Only the solves those windows cover: an append no longer maps the whole session.
   const e = effFrom(solves, from);
+  const averageAt = windowAverages(e, n);
   for (let i = from; i + n <= N; i++) {
-    const a = averageOfRange(e, i - from, i - from + n);
+    const a = averageAt(i - from);
     if (a === null || a === DNF) continue;
     if (best === null || a < best) { best = a; at = i; }
   }
 
   _bestAvg.set(n, { len: N, hash: h, value: best, at });
   return { value: best, at };
+}
+
+/** Record improvements made by appending one solve of the same result type. */
+export function averageRecordImprovements(solves, solve, sizes) {
+  const previous = sizes.map(n => bestAvg(solves, n).value);
+  const withSolve = [...solves, solve];
+  const improved = [];
+  for (const [i, n] of sizes.entries()) {
+    const value = bestAvg(withSolve, n).value;
+    if (previous[i] !== null && value !== null && value < previous[i]) improved.push([`ao${n}`, value]);
+  }
+  return improved;
 }
 
 /** Fastest single (ignoring DNFs). */
@@ -512,10 +561,11 @@ export function rollingSeries(solves, n) {
 
   const from = Math.max(0, start - n + 1);
   const e = effFrom(solves, from);
+  const averageAt = windowAverages(e, n);
   for (let i = start; i < N; i++) {
     if (i && isMoveResult(solves[i]) !== isMoveResult(solves[i - 1])) sameUnitFrom = i;
     if (i + 1 - sameUnitFrom < n) { out[i] = null; continue; }
-    const a = averageOfRange(e, i + 1 - n - from, i + 1 - from);
+    const a = averageAt(i + 1 - n - from);
     out[i] = (a === null || a === DNF) ? null : a;
   }
   _rolling.set(n, { len: N, hash: h, out, sameUnitFrom });

@@ -27,6 +27,7 @@ import { initReplay, syncReplay, takeClip, hasReplay, openReplay, replayOpen, re
          onReplayChange, replayStatus, replaySupported, replayOff, setStackmatMic } from './replay.js';
 import { summarize, eff, DNF, isMoveResult, resultsFor, bestSingle, bestAvg, currentAvg, trimmedIndices, byCase, sessionBests, rollingSeries, statWindow, STAT_LABELS, goalProgress, bpaWpa } from './stats.js';
 import { AVG_MIN, historyAverages, statisticsAverages, recordAverages } from './average-settings.js';
+import { solveAverageRecords } from './solve-records.js';
 import { averageHeading, editAverage, setAverageEditing } from './average-editor.js';
 import { renderMiniTrend } from './charts.js';
 import { DEFAULTS, loadSettings, saveSettings, isOwnSettingsWrite, applyTheme, applyBackground, themeColors, setAlbumTint, paintBackgroundColors, liquidGlassOK, TEXT_COLOR_KEYS } from './theme.js';
@@ -1359,6 +1360,27 @@ function previewOrientation(mode, ev) {
   return /^([234567])x\1x\1$/.test(ev.puzzle) ? 'z2' : '';
 }
 
+function revealMoves(node, text) {
+  const content = document.createDocumentFragment();
+  const moves = [];
+  for (const part of text.split(/(\s+)/)) {
+    if (!part) continue;
+    if (/^\s/.test(part)) {
+      content.append(part);
+      continue;
+    }
+    const move = document.createElement('span');
+    move.textContent = part;
+    content.append(move);
+    moves.push(move);
+  }
+  node.replaceChildren(content);
+  moves.forEach((move, index) => {
+    move.animate([{ opacity: 0.15, filter: 'blur(6px)' }, { opacity: 1, filter: 'none' }],
+      { duration: 420, delay: Math.min(index * 22, 440), easing: 'ease-out', fill: 'backwards' });
+  });
+}
+
 function showScramble(s, silent = false) {
   app.scramble = s;
   smartCube?.sync();
@@ -1447,11 +1469,10 @@ function showScramble(s, silent = false) {
     }
   } else updateCustomBar();
 
-  // Keep every move readable immediately. A staggered blur made a warm scramble
-  // look as though it was still generating for almost a second after a solve.
-  if (!silent && canAnimate()) {
+  if (!silent && canAnimate() && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
     node.animate([{ transform: 'translateY(-6px)' }, { transform: 'none' }],
       { duration: 340, easing: 'cubic-bezier(.22,1,.36,1)' });
+    if (app.settings.motion === 'full') revealMoves(node, text);
   }
 
   const mode = modeOf(app.settings.mode);
@@ -2696,6 +2717,22 @@ async function onSolveFinished(res) {
   });
 }
 
+// Let the timer and a ready scramble paint before rebuilding the side panels.
+// The timeout also releases a solve if the tab goes into the background.
+function paintSolveResult() {
+  if (document.visibilityState !== 'visible') return Promise.resolve();
+  return new Promise(resolve => {
+    const timeout = setTimeout(() => {
+      cancelAnimationFrame(frame);
+      resolve();
+    }, 80);
+    const frame = requestAnimationFrame(() => {
+      clearTimeout(timeout);
+      setTimeout(resolve, 0);
+    });
+  });
+}
+
 /**
  * Store one solve against the scramble currently on screen, then do everything
  * that always follows: personal bests, the delta line, a redraw, next scramble.
@@ -2715,6 +2752,7 @@ async function recordSolve({ timeMs, penalty = 'none', inspectionMs = 0, splits 
     if (app.session.id === smartCapture.context.sessionId && app.scramble?.scramble === smartCapture.context.scramble) nextScramble();
     return;
   }
+  const usedScramble = app.scramble;
   const race = raceCtl();
   const racing = !smartCapture && !!(race?.inRoom && app.scramble?.race);
 
@@ -2818,41 +2856,31 @@ async function recordSolve({ timeMs, penalty = 'none', inspectionMs = 0, splits 
     catch (error) { locallySaved = false; console.warn('[db] solve retained for recovery', error); }
   }
   if (locallySaved) supportSolves.dispatchEvent(new Event('solve'));
-  if (smartCapture && smartCapture.context.sessionId !== app.session.id) {
-    if (!locallySaved) throw new Error(t('Solve is unsaved. Retry or export recovery.'));
+  const sameSession = () => solve.sessionId === app.session.id;
+  if (!sameSession()) {
+    clip?.keep(solve, { pb: false });
+    if (smartCapture && !locallySaved) throw new Error(t('Solve is unsaved. Retry or export recovery.'));
     return;
   }
-  // Start saving before scanning the session for PBs. On a large session those
-  // scans blocked the stopping key's task and kept the frozen digits unpainted.
-  const comparable = resultsFor(app.solves, fmcMoves !== null);
+  const comparable = resultsFor(app.solves, isMoveResult(solve));
   const prevBest = bestSingle(comparable);
-  const averageRecords = recordAverages(app.settings).map(n => [n, bestAvg(comparable, n).value]);
+  const result = eff(solve);
+  const bestSingleRecord = prevBest !== null && result < prevBest;
+  const sizes = recordAverages(app.settings);
   if (!app.solves.some(s => s.id === solve.id)) app.solves.push(solve);
+  app.sessionCounts.set(solve.sessionId, app.solves.length);
 
   // Once saved, this list entry must not return if a reload interrupts the
   // remaining UI work before the next scramble is dealt.
-  if (locallySaved && app.scramble?.custom && app.custom.current != null
+  if (locallySaved && app.scramble === usedScramble && usedScramble?.custom && app.custom.current != null
       && solve.scramble === app.custom.list[app.custom.current]) {
     app.custom.current = null;
     await saveCustom();
   }
 
-  // personal bests — judged and chimed before the writes and the re-render
-  // below, which are what the sound used to wait behind.
-  comparable.push(solve);
-  const nowBest = bestSingle(comparable);
-  const beat = (prev, now) => prev !== null && now !== null && now < prev;
-
-  const pbs = [];
-  if (beat(prevBest, nowBest) && eff(solve) === nowBest) pbs.push(['single', nowBest]);
-  for (const [n, previous] of averageRecords) {
-    const value = bestAvg(comparable, n).value;
-    if (beat(previous, value)) pbs.push([`ao${n}`, value]);
-  }
-  const pb = pbs[0];
-  if (pb && app.settings.soundOnPB) chime();
   // Its replay, if this attempt was filmed. A new best single's is kept for good.
-  clip?.keep(solve, { pb: pb?.[0] === 'single' });
+  clip?.keep(solve, { pb: bestSingleRecord });
+  if (!sameSession()) return;
 
   /* Submitted after the local write, never before: the solve is yours whatever
      the room makes of it, and a refused upload must not cost you the time. */
@@ -2860,38 +2888,50 @@ async function recordSolve({ timeMs, penalty = 'none', inspectionMs = 0, splits 
 
   const daily = dailyCtl();
   if (locallySaved && daily?.attempting) daily.onSolveRecorded(solve).catch(err => console.warn('[daily] submit failed', err));
-  /* Unconditional, and deliberately not inside the branch above: the second
-     board counts how many solves you did today of ANYTHING, so a 4x4 solve
-     with the daily panel never opened still belongs on it. A no-op unless
-     daily.js is loaded and signed in — see Daily#pushCount. */
-  daily?.pushCount();
-  app.sessionCounts.set(app.session.id, app.solves.length);
-
   /* Graded after the local write, so a case is judged on the solve as it was
      recorded -- penalties included -- and never on one that failed to save. */
   if (locallySaved) await learn.onSolve(solve);
 
+  if (!sameSession()) return;
+  // A round or a manual advance may already have replaced the previous scramble.
+  if ((!smartCapture || locallySaved) && app.scramble === usedScramble) {
+    const next = nextScramble();
+    if (inCompetition) {
+      await next;
+      await app.competitionScrambleSaved;
+    }
+  }
+  // The daily count includes all events and only runs when signed in.
+  daily?.pushCount();
+  if (bestSingleRecord && app.settings.soundOnPB) chime();
+
+  const latest = () => sameSession() && app.solves.at(-1) === solve;
+  await paintSolveResult();
+
   // You have just finished a solve, so you are looking at the timer, not at row
   // four thousand. Folding the times strip back to its top page keeps recording
   // a solve cheap however far back you had scrolled to read old ones.
-  resetHistoryWindow({ preserveRows: true });
-
-  showDelta(solve, prevBest);
-  renderAll();
-
-  // The visuals start after the render, not before: a render landing on their
-  // first frames is the confetti hitch.
-  const goalHit = goalJustHit();
-  if (goalHit !== null) {
-    const g = app.session.goal;
-    celebratePB(g.stat, goalHit, `Goal hit: sub-${goalTarget(g.value)} ${g.stat}!`);
-  } else if (pb) celebratePB(...pb, undefined, pbs);
-  /* Only a Competition attempt waits for the next scramble, so the set has
-     saved it before the next attempt. Anything else must not: a typed time
-     or an FMC submit would sit behind a big-cube or Square-1 scrambler. */
+  if (latest()) {
+    const averages = solveAverageRecords(comparable, solve, sizes);
+    resetHistoryWindow({ preserveRows: true });
+    showDelta(solve);
+    renderAll();
+    const goalHit = goalJustHit();
+    if (goalHit !== null) {
+      const g = app.session.goal;
+      celebratePB(g.stat, goalHit, `Goal hit: sub-${goalTarget(g.value)} ${g.stat}!`);
+    }
+    const averagePBs = await averages;
+    if (latest() && eff(solve) === result && goalHit === null
+        && (timer.state === 'idle' || timer.state === 'cooldown')) {
+      const pbs = bestSingleRecord ? [['single', result], ...averagePBs] : averagePBs;
+      if (pbs.length) {
+        if (!bestSingleRecord && app.settings.soundOnPB) chime();
+        celebratePB(...pbs[0], undefined, pbs);
+      }
+    }
+  }
   if (smartCapture && !locallySaved) throw new Error(t('Solve is unsaved. Retry or export recovery.'));
-  const next = nextScramble();
-  if (inCompetition) { await next; await app.competitionScrambleSaved; }
 }
 
 const solveMotion = createSolveMotion({
@@ -3004,7 +3044,7 @@ function wireLastActions() {
   });
 }
 
-function showDelta(solve, prevBest) {
+function showDelta(solve) {
   const node = $('#last-delta');
   const comparable = resultsFor(app.solves, isMoveResult(solve));
   const prev = comparable.length >= 2 ? eff(comparable.at(-2)) : null;
@@ -3014,7 +3054,6 @@ function showDelta(solve, prevBest) {
   node.hidden = false;
   node.className = d <= 0 ? 'better' : 'worse';
   node.textContent = t('{arrow} {d} vs last', { arrow: d <= 0 ? '▼' : '▲', d: fmtResult(Math.abs(d), isMoveResult(solve)) });
-  void prevBest;
 }
 
 /** A goal target as typed: "12", "11.5", "1:05.2", or a move count. */
