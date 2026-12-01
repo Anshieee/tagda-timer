@@ -137,7 +137,7 @@ export class SmartCubeController {
       ownerUid: this.frozen.ownerUid || null, createdAt: Date.now(), createdMonotonic: at, context: structuredClone(this.frozen),
       initialFacelets: initial, scrambleVerified: initial === this.target,
       timingConvention: 'first-turn-to-final-turn', connections: [{ epoch: this.epoch, deviceModel: this.deviceInfo.name, hardware: structuredClone(this.hardware || {}) }],
-      moves: [], rawEvents: [...this.stream.pendingSnapshots.values()].map(p=>p.raw), qualityIssues: [], annotations: [], analysisConfig: { profile: 'unknown', crossFace: 'D', pauseThresholdMs: 500 }, analysisVersion: 1 };
+      moves: [], rawEvents: [...this.stream.pendingSnapshots.values()].map(p=>p.raw), qualityIssues: [], annotations: [], analysisConfig: { profile: 'auto', crossFace: 'auto', pauseThresholdMs: 500 }, analysisVersion: 1 };
     this.active.solveId = this.active.id;
   }
   async connect() {

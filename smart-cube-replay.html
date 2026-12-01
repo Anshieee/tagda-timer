@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Smart cube capture replay</title>
+  <link rel="stylesheet" href="css/fonts.css">
+  <link rel="stylesheet" href="css/tokens.css">
+  <link rel="stylesheet" href="css/base.css">
+  <link rel="stylesheet" href="css/smart-cube.css">
+  <style>
+    body { display:grid; place-items:center; }
+    main { display:grid; gap:16px; width:min(100% - 32px, 420px); }
+    input, button { justify-self:start; }
+    p { color:var(--text-dim); }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Smart cube capture replay</h1>
+    <label for="file">Open a smart cube JSON export</label>
+    <input id="file" type="file" accept=".json,application/json" disabled>
+    <button id="reopen" type="button" class="sa-btn" hidden>Reopen analysis</button>
+    <p id="status" role="status"></p>
+  </main>
+  <script type="module">
+    if (['localhost', '127.0.0.1'].includes(location.hostname)) {
+      const { MAX_BYTES, validateCapture } = await import('./js/smart-cube-core.js');
+      const { openSmartAnalysis } = await import('./js/smart-cube-analysis.js');
+      const file = document.querySelector('#file');
+      const status = document.querySelector('#status');
+      const reopen = document.querySelector('#reopen');
+      let capture, request = 0;
+      const review = () => openSmartAnalysis(capture, { localCapture: capture });
+      const load = async source => {
+        const token = ++request;
+        try {
+          const next = validateCapture(JSON.parse(await source()));
+          if (request !== token) return;
+          capture = next;
+          status.textContent = `${capture.moves.length} recorded moves`;
+          reopen.hidden = false;
+          await review();
+        } catch (error) {
+          if (request === token) status.textContent = error.message;
+        }
+      };
+      reopen.onclick = review;
+      file.disabled = false;
+      file.onchange = () => {
+        const selected = file.files[0];
+        if (!selected) return;
+        void load(() => {
+          if (selected.size > MAX_BYTES) throw new Error('This capture is too large.');
+          return selected.text();
+        });
+      };
+      if (new URLSearchParams(location.search).get('capture') === '1') {
+        void load(async () => {
+          const response = await fetch('./__smart-cube-capture.json', { cache: 'no-store' });
+          if (!response.ok) throw new Error('Choose the capture JSON to open it.');
+          return response.text();
+        });
+      }
+    } else {
+      document.querySelector('#status').textContent = 'Open this page using the local development server.';
+    }
+  </script>
+</body>
+</html>

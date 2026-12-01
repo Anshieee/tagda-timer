@@ -192,6 +192,7 @@ html[data-theme="paper"] .smart-analysis select, html[data-theme="paper"] .smart
 .sa-tab[aria-selected=true] { color:var(--text); }
 .sa-tab[aria-selected=true]::after { content:''; position:absolute; left:0; right:0; bottom:-1px; height:2px; border-radius:3px; background:var(--accent); }
 .sa-tab-panel { padding:14px 18px; max-height:400px; overflow:auto; scrollbar-width:thin; scrollbar-color:var(--border) transparent; }
+.sa-tab-panel.sa-phase-pane { max-height:none; }
 .sa-tab-panel[hidden] { display:none; }
 .sa-phase-settings { display:flex; gap:7px; margin-bottom:13px; }
 .sa-phase-settings select { height:27px; font-size:10px; }
@@ -213,10 +214,10 @@ html[data-theme="paper"] .smart-analysis select, html[data-theme="paper"] .smart
 .sa-primary { background:var(--accent); color:var(--on-accent); border-color:var(--accent); }
 .sa-primary:hover { background:var(--accent); filter:brightness(1.1); border-color:var(--accent); }
 .sa-quiet { background:transparent; color:var(--text-dim); }
-.sa-identify { font-size:10px; padding:7px 9px; margin-top:5px; }
 .sa-alg-card { display:grid; grid-template-columns:1fr auto; gap:4px; padding:9px 0; border-bottom:1px solid var(--border); font-size:11px; }
 .sa-alg-card > span { color:var(--accent-2); font-family:var(--font-mono); }
-.sa-alg-card code { grid-column:1 / -1; font-size:10px; color:var(--text-dim); }
+.sa-alg-card code { grid-column:1 / -1; font-size:10px; color:var(--text-dim); overflow-wrap:anywhere; }
+.sa-alg-card small { grid-column:1 / -1; margin:0; }
 .sa-alg-markers { display:flex; flex-wrap:wrap; gap:5px; }
 .sa-alg-marker { border:0; background:none; color:var(--text-dim); font:9px var(--font-ui); cursor:pointer; }
 .sa-alg-markers:not(:empty) { margin-bottom:9px; }

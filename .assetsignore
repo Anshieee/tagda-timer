@@ -18,6 +18,9 @@ vercel-mover
 # Hardware regression recordings stay in the source checkout.
 tools/fixtures/smart-cube/gan-i4-*.json
 
+# Local smart-cube capture review is served by the demo launcher.
+smart-cube-replay.html
+
 # Connection UI browser checks and screenshots are source-only.
 docs/smart-cube-connection-*
 tools/verify-smart-cube-connection-ui.cjs

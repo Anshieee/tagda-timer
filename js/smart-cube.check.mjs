@@ -4,8 +4,8 @@ import { performance } from 'node:perf_hooks';
 import { JSDOM } from 'jsdom';
 import { indexedDB, IDBKeyRange, IDBObjectStore } from 'fake-indexeddb';
 import { SOLVED, turnState, scrambleState, SmartStream, timeline, qtm, phases, rangeStats, tpsWindows, validateCapture, checkpoints, seekState, mergeCaptureEdits } from './smart-cube-core.js';
-import { fromFacelets, facelets, SOLVED as CUBE_SOLVED, applyAlg } from './cube3.js';
-import { faceletsFor } from './cubenet.js';
+import { fromFacelets, facelets, SOLVED as CUBE_SOLVED, applyAlg, expandFaceTurns } from './cube3.js';
+import { faceletsFor, rotateFacelets } from './cubenet.js';
 import { cubeTimestampLinearFit } from '../vendor/gan/gan-3.0.2.js';
 import { readFile } from 'node:fs/promises';
 import { SNAPSHOT_WAIT_MS, ganCubeInfo } from './smart-cube-core.js';
@@ -193,6 +193,59 @@ test('atomic capture + solve, failed-write recovery, native backup, annotation a
   dom.window.close();
 });
 
+
+test('CFOP recognizes cross, OLL 7 and an inferred Ub slice reconstruction from GAN face turns', async () => {
+  const { analyzeCFOP, cfopOptions, sliceReplayMoves } = await import('./smart-cube-algorithms.js');
+  const recorded = [
+    "U L U' U' B' B' D' L' F L",
+    "B D B' D' F' D F D B' D' B D' B' D B R' D R D' F D' F' D' L' D' L D' L' D L",
+    "R F L' F L F' F' R'",
+    "D L' R L' R U' R' L F F L' R U' L' R R L'",
+  ].join(' ');
+  const capture = makeCapture(inverse(recorded), { analysisConfig: { profile: 'unknown', crossFace: 'D' } });
+  const evidence = structuredClone(capture);
+  const analysis = analyzeCFOP(capture);
+  assert.equal(analysis.cross, 'U');
+  assert.deepEqual(analysis.rows.map(row => [row.name, row.endIndex + 1, row.qtm]), [
+    ['Cross', 10, 10], ['F2L', 40, 30], ['OLL', 48, 8], ['PLL', 65, 17],
+  ]);
+  assert.deepEqual(analysis.matches.map(match => match.caseIds), [['OLL7'], ['Ub']]);
+  const pll = analysis.matches[1];
+  assert.equal(pll.inferred, "U M2 U' M U2 M' U' M2");
+  const pllStart = fromFacelets(seekState(capture, pll.startIndex - 1));
+  assert.deepEqual(applyAlg(pllStart, pll.reconstruction).state, CUBE_SOLVED);
+  assert.deepEqual(capture, evidence);
+  assert.deepEqual(pll.slices.map(slice => [slice.move, slice.startIndex + 1, slice.endIndex + 1]), [
+    ['M2', 50, 53], ["M'", 55, 56], ['M', 59, 60], ['M2', 62, 65],
+  ]);
+  const replay = sliceReplayMoves(capture, analysis.matches);
+  const positions = checkpoints(capture);
+  const animated = [capture.context.scramble];
+  for (const { move, index, rotation } of replay) {
+    animated.push(move);
+    const actual = Object.values(faceletsFor(animated.join(' '))).flat(2).join('');
+    assert.equal(actual, rotateFacelets(seekState(capture, index, positions), rotation), `replay move ${index + 1}`);
+  }
+  assert.deepEqual(replay.slice(48).map(turn => turn.move), ["D", "M2", "D'", "M'", "D", "D", "M", "D'", "M2"]);
+
+  const compactPll = "D R2 L2 U' L R' F2 R L' U' R2 L2";
+  const compact = makeCapture(inverse(compactPll), { analysisConfig: { profile: 'auto', crossFace: 'U' } });
+  assert.equal(analyzeCFOP(compact).matches[0]?.inferred, pll.inferred);
+  assert.deepEqual(cfopOptions({ profile: 'auto', crossFace: 'D' }), { profile: 'auto', crossFace: 'D' });
+  assert.deepEqual(analyzeCFOP({ ...capture, analysisConfig: { profile: 'other' } }).rows, []);
+  assert.equal(analyzeCFOP(makeCapture(inverse("R L'"))).matches.length, 0);
+});
+
+test('slice and wide expansion preserves the cubie state and carries the notation frame', () => {
+  for (const alg of ["x M' U E2 B S' F", "l' U r2 U' f' D b2", "z D d' y U u2 y'"]) {
+    const { turns, frame } = expandFaceTurns(alg);
+    const expected = applyAlg(CUBE_SOLVED, alg);
+    assert.deepEqual(frame, expected.frame);
+    assert.deepEqual(applyAlg(CUBE_SOLVED, turns.join(' ')).state, expected.state);
+  }
+  assert.deepEqual(expandFaceTurns("M'").turns, ["L", "R'"]);
+  assert.deepEqual(expandFaceTurns('M2').turns, ['L2', 'R2']);
+});
 
 test('annotation conflicts merge without modifying original evidence; exact PLL suffixes establish additive boundaries', async()=> {
   const a=makeCapture(),b=structuredClone(a);a.annotations=[{id:'a',label:'a'}];b.annotations=[{id:'b',label:'b'}];a.revision=b.revision=1;

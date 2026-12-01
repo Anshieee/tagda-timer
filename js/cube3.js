@@ -146,12 +146,12 @@ const TOKEN = /^([UDLRFBMESXYZxyz]|[udlrfb])([wW]?)(2'|'2|['2])?$/;
  * it mean, which is exactly what makes `r` leave the cube re-oriented.
  */
 const EXPAND = {
-  r: [['rot', 'x'], ['face', 'L']],
-  l: [['rot', 'x'], ['rot', 'x'], ['rot', 'x'], ['face', 'R']],
-  u: [['rot', 'y'], ['face', 'D']],
-  d: [['rot', 'y'], ['rot', 'y'], ['rot', 'y'], ['face', 'U']],
-  f: [['rot', 'z'], ['face', 'B']],
-  b: [['rot', 'z'], ['rot', 'z'], ['rot', 'z'], ['face', 'F']],
+  r: ['x', 1, 'L'],
+  l: ['x', 3, 'R'],
+  u: ['y', 1, 'D'],
+  d: ['y', 3, 'U'],
+  f: ['z', 1, 'B'],
+  b: ['z', 3, 'F'],
 };
 
 /** Is this a token the model can read at all? */
@@ -197,53 +197,63 @@ export function canonical(alg) {
   }).join(' ');
 }
 
+function walkTurns(tokens, frame, turn) {
+  let f = frame;
+  const face = (letter, amount) => turn(f[letter], amount);
+  // The outer faces share the rotation axis. Combine half and inverse turns
+  // directly so the expansion preserves the number of turns a sensor records.
+  const slice = (letter, amount) => {
+    const inverse = 4 - amount;
+    if (letter === 'M') { face('L', inverse); f = turnFrame(f, 'x', inverse); face('R', amount); }
+    else if (letter === 'E') { face('D', inverse); f = turnFrame(f, 'y', inverse); face('U', amount); }
+    else { face('F', inverse); f = turnFrame(f, 'z', amount); face('B', amount); }
+  };
+
+  for (const t of tokens) {
+    const { letter, wide, amount } = t;
+    if (letter === 'x' || letter === 'y' || letter === 'z') { f = turnFrame(f, letter, amount); continue; }
+    if (letter === 'M' || letter === 'E' || letter === 'S') {
+      slice(letter, amount);
+      continue;
+    }
+    const lower = wide ? letter.toLowerCase() : letter;
+    if (EXPAND[lower]) {
+      const [rotation, direction, outer] = EXPAND[lower];
+      f = turnFrame(f, rotation, (direction * amount) % 4);
+      face(outer, amount);
+      continue;
+    }
+    face(letter, amount);
+  }
+  return f;
+}
+
 /**
  * Apply an alg to a position.
  * `frame` carries the rotations already accumulated; pass the one that came
  * out of the last call to keep a running reconstruction consistent.
  */
 export function applyAlg(state, alg, frame = IDENTITY_FRAME) {
-  const toks = typeof alg === 'string' ? parse(alg) : alg;
-  if (!toks) return null;
+  const tokens = typeof alg === 'string' ? parse(alg) : alg;
+  if (!tokens) return null;
   let cur = clone(state);
   let buf = new Uint8Array(40);
-  let f = frame;
-
-  const face = (letter, amount) => {
-    const solver = f[letter];
-    mulInto(buf, cur, MOVES[moveIndex(solver, amount)]);
+  const nextFrame = walkTurns(tokens, frame, (face, amount) => {
+    mulInto(buf, cur, MOVES[moveIndex(face, amount)]);
     [cur, buf] = [buf, cur];
-  };
-  // One quarter of a slice, written as two face turns either side of a
-  // rotation. M = L' x' R, E = D' y' U, S = F' z B — each verified by the fact
-  // that l = L M, d = D E and f = F S.
-  const slice = (letter) => {
-    if (letter === 'M') { face('L', 3); f = turnFrame(f, 'x', 3); face('R', 1); }
-    else if (letter === 'E') { face('D', 3); f = turnFrame(f, 'y', 3); face('U', 1); }
-    else { face('F', 3); f = turnFrame(f, 'z', 1); face('B', 1); }
-  };
+  });
+  return { state: cur, frame: nextFrame };
+}
 
-  for (const t of toks) {
-    const { letter, wide, amount } = t;
-    if (letter === 'x' || letter === 'y' || letter === 'z') { f = turnFrame(f, letter, amount); continue; }
-    if (letter === 'M' || letter === 'E' || letter === 'S') {
-      // M2 is M twice, and each pass drags the frame with it.
-      for (let n = 0; n < amount; n++) slice(letter);
-      continue;
-    }
-    const lower = wide ? letter.toLowerCase() : letter;
-    if (EXPAND[lower]) {
-      for (let n = 0; n < amount; n++) {
-        for (const [kind, arg] of EXPAND[lower]) {
-          if (kind === 'rot') f = turnFrame(f, arg, 1);
-          else face(arg, 1);
-        }
-      }
-      continue;
-    }
-    face(letter, amount);
-  }
-  return { state: cur, frame: f };
+// Translate notation to the centre-relative face turns a smart cube reports.
+export function expandFaceTurns(alg, frame = IDENTITY_FRAME) {
+  const tokens = parse(alg);
+  if (!tokens) return null;
+  const turns = [];
+  const nextFrame = walkTurns(tokens, frame, (face, amount) => {
+    turns.push(face + ['', '', '2', "'"][amount]);
+  });
+  return { turns, frame: nextFrame };
 }
 
 /* ---------------- stickers ----------------
@@ -334,18 +344,15 @@ export const crossDone = (s, face) => faceEdges(face).every(i => edgeHome(s, i))
 const crossScore = (s, face) => faceEdges(face).filter(i => edgeHome(s, i)).length;
 
 export function analyse(s, prefer = null) {
-  // A finished cross wins outright; otherwise take the face that is closest,
-  // and break a tie towards D, where most people build it. `prefer` is the
-  // colour picker in the panel saying "I meant the blue one" — it holds until
-  // some other cross is actually finished.
-  let face = 'D', best = -1;
-  for (const f of ['D', 'U', 'F', 'B', 'L', 'R']) {
-    const n = crossScore(s, f) * 10 + (f === 'D' ? 1 : 0);
-    if (n > best) { best = n; face = f; }
+  let face = prefer;
+  if (!FACES.includes(face)) {
+    // Choose the closest cross, with D first in case of a tie.
+    let best = -1;
+    for (const f of ['D', 'U', 'F', 'B', 'L', 'R']) {
+      const n = crossScore(s, f);
+      if (n > best) { best = n; face = f; }
+    }
   }
-  // A named colour is an instruction, not a hint: if you say white cross, every
-  // question after this is asked about the white cross, finished or not.
-  if (prefer && FACES.includes(prefer)) face = prefer;
   const cross = crossDone(s, face);
   const slots = slotsFor(face).map(sl => ({
     ...sl,

@@ -112,26 +112,43 @@ export function tpsWindows(c, widthMs = 1000, stepMs = 100) {
   return out;
 }
 
-// A predicate must hold at the boundary and EVERY later state, avoiding fleeting
-// crosses/pairs/orientation. This may conservatively assign an unknown solve.
-export function phases(c, face = 'D') {
+export function replayStates(c) {
+  const states = [fromFacelets(c.initialFacelets)];
+  for (const m of c.moves) states.push(applyAlg(states.at(-1), m.move).state);
+  return states;
+}
+
+export function phases(c, face = 'D', states) {
   if (c.analysisConfig?.profile !== 'cfop' || c.completeness !== 'complete') return [];
-  let state = fromFacelets(c.initialFacelets);
-  const states = [analyse(state, face)];
-  for (const m of c.moves) { state = applyAlg(state, m.move).state; states.push(analyse(state, face)); }
+  states ??= replayStates(c).map(state => analyse(state, face));
+  const end = c.moves.length;
+  const landmarks = c.analysisConfig.lastLayerLandmarks || {};
+  const manual = c.analysisConfig.phaseBoundaries || {};
+  const clamp = index => Math.max(0, Math.min(end, index));
+  // Each later stage can temporarily undo the previous one. Look for the
+  // state immediately before its execution and keep top-layer setup turns
+  // with the algorithm that follows them.
+  const lastRun = (predicate, before) => {
+    let at = before - 1;
+    while (at >= 0 && !states[at][predicate]) at--;
+    if (at < 0) return before;
+    while (at > 0 && states[at - 1][predicate]) at--;
+    return at;
+  };
+  const oll = clamp(manual.OLL ?? landmarks.PLL?.startIndex ?? lastRun('oll', end));
+  const f2l = clamp(manual.F2L ?? landmarks.OLL?.startIndex ?? lastRun('f2l', oll));
+  // An insertion may take a cross edge out and put it back along with the
+  // pair. Keep those turns in F2L once the aligned cross has been completed.
+  const firstCross = states.findIndex((state, index) => index <= f2l && state.cross);
+  const boundaries = { Cross: clamp(manual.Cross ?? (firstCross < 0 ? f2l : firstCross)), F2L: f2l, OLL: oll, PLL: end };
   let previous = 0, previousTime = 0;
-  const landmarks = c.analysisConfig?.lastLayerLandmarks || {}, manual = c.analysisConfig?.phaseBoundaries || {};
   return [['Cross','cross'],['F2L','f2l'],['OLL','oll'],['PLL','solved']].map(([name, predicate]) => {
-    const anchor = name === 'F2L' ? landmarks.OLL?.startIndex : name === 'OLL' ? landmarks.PLL?.startIndex : null;
-    const nextAnchor = name === 'Cross' ? (landmarks.OLL?.startIndex ?? landmarks.PLL?.startIndex) : name === 'F2L' ? landmarks.PLL?.startIndex : null;
-    let boundary = nextAnchor ?? states.length - 1;
-    while (boundary > previous && states[boundary - 1][predicate]) boundary--;
-    if (Number.isInteger(anchor)) boundary = anchor;
-    if (Number.isInteger(manual[name])) boundary = manual[name];
-    boundary = Math.max(previous,Math.min(c.moves.length,boundary));
+    const boundary = Math.max(previous, boundaries[name]);
+    const landmark = (name === 'F2L' && landmarks.OLL?.startIndex === boundary) ||
+      (name === 'OLL' && (landmarks.PLL?.startIndex === boundary || landmarks.OLL?.endIndex === boundary - 1));
     const endMs = c.moves[boundary - 1]?.timeMs || 0;
-    const meaningful = name === 'PLL' || Number.isInteger(manual[name]) || Number.isInteger(anchor) || boundary < states.length - 1 || previous === boundary;
-    const row = { name: meaningful ? name : `Unknown (${name})`, inferredPhase:name, startIndex: previous, endIndex: boundary - 1, startMs: previousTime, endMs, durationMs: endMs - previousTime, qtm: qtm(c.moves.slice(previous, boundary)), confidence: Number.isInteger(manual[name]) ? (c.analysisConfig.boundarySource==='scripted-demo'?'scripted-example':'user-corrected') : Number.isInteger(anchor) ? 'exact-algorithm-landmark' : meaningful ? 'stable-state' : 'unknown' };
+    const meaningful = name === 'PLL' || Number.isInteger(manual[name]) || landmark || (states[boundary][predicate] && (boundary < end || previous === boundary));
+    const row = { name: meaningful ? name : `Unknown (${name})`, inferredPhase:name, startIndex: previous, endIndex: boundary - 1, startMs: previousTime, endMs, durationMs: endMs - previousTime, qtm: qtm(c.moves.slice(previous, boundary)), confidence: Number.isInteger(manual[name]) ? (c.analysisConfig.boundarySource==='scripted-demo'?'scripted-example':'user-corrected') : landmark ? 'exact-algorithm-landmark' : meaningful ? 'cube-state' : 'unknown' };
     previous = boundary; previousTime = endMs; return row;
   });
 }

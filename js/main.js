@@ -4709,7 +4709,7 @@ app.openSmartCubeSettings = () => openPanel('Settings', 'buildSmartCubeSettings'
 app.openSmartAnalysis = async solve => {
   try {
     const { openSmartAnalysis } = await import('./smart-cube-analysis.js');
-    await openSmartAnalysis(solve, { details: anchor => solveMenu(solve, anchor), notice: message => toast(message, { kind: 'bad' }) });
+    await openSmartAnalysis(solve, { details: anchor => solveMenu(solve, anchor) });
   } catch (e) { toast(e.message, { kind:'bad', hold:true }); }
 };
 

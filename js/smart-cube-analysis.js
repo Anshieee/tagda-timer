@@ -1,6 +1,7 @@
 import { t } from './i18n.js';
 import { SmartCaptures, hasUnsavedLocalChange } from './db.js';
-import { validateCapture, checkpoints, seekState, rangeStats, phases, qtm, tpsWindows } from './smart-cube-core.js';
+import { validateCapture, checkpoints, seekState, rangeStats, qtm, tpsWindows } from './smart-cube-core.js';
+import { analyzeCFOP, cfopOptions, sliceReplayMoves } from './smart-cube-algorithms.js';
 import { SmartPreview } from './smart-cube-preview.js';
 import { orientationAt } from './smart-cube-gyro.js';
 import { fmt, download, copy } from './util.js';
@@ -24,13 +25,14 @@ function drawTPS(host,capture) {
   return Math.max(0,...windows.map(w=>w.tps));
 }
 
-export async function openSmartAnalysis(solve,{details,notice}) {
+export async function openSmartAnalysis(solve,{details,localCapture} = {}) {
   current?.close();const gen=++generation,origin=document.activeElement;
   const dialog=n('dialog',null,'smart-analysis');dialog.setAttribute('aria-label',t('Smart cube analysis'));
   const header=n('header',null,'sa-header'),heading=n('div',null,'sa-heading'),mark=n('span',null,'sa-brand-mark');mark.innerHTML=icon('cube');
   const titles=n('div');titles.append(n('h2','Solve analysis'),n('p',`3×3 · ${new Date(solve.createdAt).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})}`));heading.append(mark,titles);
   const headerActions=n('div',null,'sa-header-actions');
-  headerActions.append(btn('Solve details',()=>{dialog.close();details(origin?.isConnected?origin:document.querySelector('#time-main'));},'sa-btn sa-quiet'),btn('Close',()=>dialog.close(),'sa-icon-btn','close'));
+  if(details)headerActions.append(btn('Solve details',()=>{dialog.close();details(origin?.isConnected?origin:document.querySelector('#time-main'));},'sa-btn sa-quiet'));
+  headerActions.append(btn('Close',()=>dialog.close(),'sa-icon-btn','close'));
   header.append(heading,headerActions);
   const status=n('div','Loading capture…','sa-quality');status.role='status';
   const content=n('div',null,'sa-content');
@@ -44,13 +46,14 @@ export async function openSmartAnalysis(solve,{details,notice}) {
   let preview,raf=0,playing=false;
   dialog.addEventListener('close',()=>{playing=false;cancelAnimationFrame(raf);clearTimeout(statusTimer);preview?.dispose();dialog.remove();if(current===dialog)current=null;origin?.focus();},{once:true});
   try {
-    let capture=await SmartCaptures.get(solve.id);
+    let capture=localCapture || await SmartCaptures.get(solve.id);
     if(!capture){status.textContent=t('Capture pending download. Connect to your account and retry.');const{downloadSmartCapture}=await import('./sync.js');capture=await downloadSmartCapture(solve.id);}
     if(gen!==generation||!dialog.open)return;
-    if(!capture){content.append(btn('Retry download',()=>openSmartAnalysis(solve,{details,notice})));return;}
-    if(navigator.onLine!==false){try{const{downloadSmartCapture}=await import('./sync.js');capture=await downloadSmartCapture(solve.id)||capture;}catch{}}
+    if(!capture){content.append(btn('Retry download',()=>openSmartAnalysis(solve,{details})));return;}
+    if(!localCapture&&navigator.onLine!==false){try{const{downloadSmartCapture}=await import('./sync.js');capture=await downloadSmartCapture(solve.id)||capture;}catch{}}
     if(gen!==generation||!dialog.open)return;
     validateCapture(capture);
+    const saveEdits=patch=>localCapture ? {...capture,...patch} : SmartCaptures.annotate(solve.id,patch);
     status.textContent=`${capture.simulated?t('Simulated example'):`${t(capture.completeness)} · ${t(capture.timingQuality)}`}${hasUnsavedLocalChange('solves',solve.id)?` · ${t('Unsaved')}`:''}`;
     status.classList.toggle('sa-warning',capture.completeness!=='complete');headerActions.prepend(status);
     content.append(n('div',status.textContent,'sa-quality-mobile'),actionStatus);
@@ -79,9 +82,26 @@ export async function openSmartAnalysis(solve,{details,notice}) {
     preview.ready.then(()=>{viewMode.value=preview.root.classList.contains('smart-net')?'net':'3d';});
     const controls=n('div',null,'sa-playback'),readout=n('div',null,'sa-readout'),position=n('output'),moveCounter=n('span');readout.append(position,moveCounter);
     let index=-1,atMs=0,speed=1,originTime=0,originMs=0,rangeAnchor=0;
-    const points=checkpoints(capture),rows=[],slider=n('input',null,'sa-seek');slider.type='range';slider.min='0';slider.max=String(Math.max(duration,1));slider.step='1';slider.value='0';slider.setAttribute('aria-label',t('Replay timeline'));
+    const points=checkpoints(capture),rows=[],slider=n('input',null,'sa-seek');slider.type='range';slider.min='0';slider.max=String(Math.max(duration,1));slider.step='any';slider.value='0';slider.setAttribute('aria-label',t('Replay timeline'));
     const markerBand=n('div',null,'sa-phase-track'),markers=n('div',null,'sa-alg-markers');
     let visibleState=capture.initialFacelets;
+    let replayMoves=[],displayedStep=null;
+    const paintSliceReplay=()=>{
+      let lo=0,hi=replayMoves.length;
+      while(lo<hi){const mid=(lo+hi)>>>1;if(replayMoves[mid].index<=index)lo=mid+1;else hi=mid;}
+      const previous=replayMoves[lo-1],next=replayMoves[lo];
+      if(displayedStep!==lo){
+        displayedStep=lo;
+        preview.set(seekState(capture,previous?.index??-1,points),{rotation:previous?.rotation});
+      }
+      let fraction=0;
+      if(playing&&next){
+        const windowMs=/^[MES]/.test(next.move)?180:110;
+        const start=Math.max(previous?.timeMs??0,next.timeMs-windowMs);
+        if(atMs>start&&next.timeMs>start)fraction=Math.min(1,(atMs-start)/(next.timeMs-start));
+      }
+      preview.replayAt(lo,fraction);
+    };
     const seek=(i,at=capture.moves[i]?.timeMs||0)=>{
       const previous=index;
       index=Math.max(-1,Math.min(i,capture.moves.length-1));
@@ -89,11 +109,15 @@ export async function openSmartAnalysis(solve,{details,notice}) {
       position.textContent=`${(at/1000).toFixed(2)} / ${(duration/1000).toFixed(2)}`;moveCounter.textContent=`${index+1}/${capture.moves.length} ${t('moves')}`;
       const orientation=orientationAt(capture.orientation,at);
       if(orientation)preview.orientation(orientation,orientationReference);
+      if(replayMoves.length)paintSliceReplay();
       if(index===previous)return;
       rows[previous]?.classList.remove('on');rows[index]?.classList.add('on');
       const state=seekState(capture,index,points);
-      if(playing&&index===previous+1)preview.turn(capture.moves[index].move,visibleState,state);
-      preview.set(state,{instant:!playing});visibleState=state;
+      if(!replayMoves.length){
+        if(playing&&index===previous+1)preview.turn(capture.moves[index].move,visibleState,state);
+        preview.set(state,{instant:!playing});
+      }
+      visibleState=state;
       const row=rows[index];
       if(row&&!movePane.hidden){
         const bounds=movePane.getBoundingClientRect(),target=row.getBoundingClientRect();
@@ -102,31 +126,38 @@ export async function openSmartAnalysis(solve,{details,notice}) {
       }
     };
     const seekTime=at=>{let lo=0,hi=capture.moves.length;while(lo<hi){const mid=(lo+hi)>>>1;if(capture.moves[mid].timeMs<=at)lo=mid+1;else hi=mid;}seek(lo-1,at);};
-    const stop=()=>{playing=false;cancelAnimationFrame(raf);preview.set(visibleState,{instant:true});play.innerHTML=icon('play');play.setAttribute('aria-label',t('Play'));play.title=t('Play');};
+    const stop=()=>{
+      playing=false;cancelAnimationFrame(raf);
+      if(replayMoves.length)paintSliceReplay();else preview.set(visibleState,{instant:true});
+      play.innerHTML=icon('play');play.setAttribute('aria-label',t('Play'));play.title=t('Play');
+    };
     const tick=now=>{if(!playing||!dialog.open)return;const at=Math.min(duration,originMs+(now-originTime)*speed);seekTime(at);if(at>=duration)stop();else raf=requestAnimationFrame(tick);};
     const play=btn('Play',()=>{if(playing)return stop();if(atMs>=duration)seek(-1,0);playing=true;originTime=performance.now();originMs=atMs;play.innerHTML=icon('pause');play.setAttribute('aria-label',t('Pause'));play.title=t('Pause');raf=requestAnimationFrame(tick);},'sa-play-btn','play');
     const speeds=select('Playback speed',[[.25,'0.25×'],[.5,'0.5×'],[1,'1×'],[2,'2×']],'1');speeds.onchange=()=>{speed=Number(speeds.value);originTime=performance.now();originMs=atMs;};
-    const transport=n('div',null,'sa-transport');transport.append(btn('Restart',()=>{stop();seek(-1,0);},'sa-icon-btn','restart'),btn('Previous turn',()=>{stop();seek(index-1);},'sa-icon-btn','previous'),play,btn('Next turn',()=>{stop();seek(index+1);},'sa-icon-btn','next'));
+    const step=direction=>{
+      stop();
+      if(!replayMoves.length)return seek(index+direction);
+      const turn=direction<0?replayMoves.findLast(move=>move.index<index):replayMoves.find(move=>move.index>index);
+      seek(turn?.index??(direction<0?-1:index));
+    };
+    const transport=n('div',null,'sa-transport');transport.append(btn('Restart',()=>{stop();seek(-1,0);},'sa-icon-btn','restart'),btn('Previous turn',()=>step(-1),'sa-icon-btn','previous'),play,btn('Next turn',()=>step(1),'sa-icon-btn','next'));
     controls.append(readout,slider,markerBand,markers,transport,speeds);slider.oninput=()=>{stop();seekTime(Number(slider.value));};
     slider.addEventListener('pointerdown',event=>{if(event.button===0)stop();});
     replay.append(replayTop,stage,gyroControl,controls);
 
     const tabs=n('div',null,'sa-tabs');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label',t('Analysis sections'));
-    const phasePane=n('div',null,'sa-tab-panel'),movePane=n('div',null,'sa-tab-panel sa-move-pane'),segmentPane=n('div',null,'sa-tab-panel sa-segment-pane');
+    const phasePane=n('div',null,'sa-tab-panel sa-phase-pane'),movePane=n('div',null,'sa-tab-panel sa-move-pane'),segmentPane=n('div',null,'sa-tab-panel sa-segment-pane');
     const panes={Phases:phasePane,Moves:movePane,Segments:segmentPane};
     for(const [label,pane]of Object.entries(panes)){
       const tab=btn(label,()=>{for(const t of tabs.children)t.setAttribute('aria-selected',String(t===tab));for(const p of Object.values(panes))p.hidden=p!==pane;},'sa-tab');tab.setAttribute('role','tab');tab.setAttribute('aria-selected',String(label==='Phases'));tab.id=`sa-tab-${label.toLowerCase()}`;pane.setAttribute('role','tabpanel');pane.setAttribute('aria-labelledby',tab.id);pane.hidden=label!=='Phases';tabs.append(tab);
     }
     const table=n('table',null,'sa-phase-table');table.innerHTML=`<thead><tr><th>${t('Phase')}</th><th>${t('Time')}</th><th>QTM</th><th>TPS</th></tr></thead>`;const tbody=n('tbody');table.append(tbody);
-    const profile=select('Analysis profile',[['unknown','Unknown / other method'],['cfop','CFOP']],capture.analysisConfig?.profile||'unknown');
-    const face=select('Cross face',[...'DURFLB'].map(f=>[f,`${f} ${t('cross')}`]),capture.analysisConfig?.crossFace||'D');
+    const options=cfopOptions(capture.analysisConfig);
+    const profile=select('Analysis profile',[['auto','Auto detect method'],['cfop','CFOP'],['other','Other method']],options.profile);
+    const face=select('Cross face',[['auto','Auto detect cross'],...[...'DURFLB'].map(f=>[f,`${f} ${t('cross')}`])],options.crossFace);
     const settings=n('div',null,'sa-phase-settings');settings.append(profile,face);
     const phaseNote=n('p',null,'sa-muted'),algorithmCards=n('div',null,'sa-algorithms');
-    const identify=btn('Identify exact OLL / PLL algorithms',async()=>{
-      identify.disabled=true;
-      try{const{matchAlgorithms,lastLayerLandmarks}=await import('./smart-cube-algorithms.js');const landmarks=lastLayerLandmarks(capture);const next={...capture,analysisConfig:{...capture.analysisConfig,lastLayerLandmarks:landmarks}};const result=[...matchAlgorithms(next,phases(next,face.value)),...Object.entries(landmarks).map(([phase,r])=>({phase,...r}))];capture=await SmartCaptures.annotate(solve.id,{analysisConfig:{...next.analysisConfig,algorithmMatches:result}});updatePhases();if(!result.length)algorithmCards.append(n('p','No exact supported algorithm match. The observed moves remain available.','sa-muted'));}catch(e){report(e.message);}finally{identify.disabled=false;}
-    },'sa-btn sa-identify');
-    phasePane.append(settings,table,phaseNote,algorithmCards,identify);
+    phasePane.append(settings,table,phaseNote,algorithmCards);
     const moveHead=n('div',null,'sa-move-columns');moveHead.innerHTML=`<span>#</span><span>${t('Turn')}</span><span>${t('Time')}</span><span>${t('Gap')}</span>`;
     const moveList=n('div',null,'smart-moves');moveList.setAttribute('aria-label',t('Timed move list'));movePane.append(moveHead,moveList);
     capture.moves.forEach((m,i)=>{
@@ -150,7 +181,7 @@ export async function openSmartAnalysis(solve,{details,notice}) {
     a.oninput=b.oninput=updateRange;
     const saveAnnotation=btn('Save annotation',async()=>{
       if(!label.value.trim())return label.focus();if((capture.annotations?.length||0)>=100)return report(t('Annotation limit reached. Export before adding more.'));
-      try{const[startIndex,endIndex]=selection();capture=await SmartCaptures.annotate(solve.id,{annotations:[...(capture.annotations||[]),{id:crypto.randomUUID(),label:label.value.trim(),startIndex,endIndex,createdAt:Date.now()}]});label.value='';paintAnnotations();report(t('Annotation saved'));}catch(e){report(e.message);}
+      try{const[startIndex,endIndex]=selection();capture=await saveEdits({annotations:[...(capture.annotations||[]),{id:crypto.randomUUID(),label:label.value.trim(),startIndex,endIndex,createdAt:Date.now()}]});label.value='';paintAnnotations();report(t('Annotation saved'));}catch(e){report(e.message);}
     },'sa-btn sa-primary');
     const rangeForm=n('div',null,'sa-range-form');rangeForm.append(field('From move',a),field('To move',b),rangeValues);
     const annotationForm=n('div',null,'sa-annotation-form');annotationForm.append(label,saveAnnotation);
@@ -170,25 +201,47 @@ export async function openSmartAnalysis(solve,{details,notice}) {
     const correction=btn('Use selected end as phase boundary',async()=>{
       const[,end]=selection(),boundaries={...(capture.analysisConfig?.phaseBoundaries||{}),[phaseChoice.value]:end+1},ordered=['Cross','F2L','OLL'].map(p=>boundaries[p]).filter(Number.isInteger);
       if(ordered.some((v,i)=>i&&v<ordered[i-1]))return report(t('Phase boundaries must follow Cross, F2L, OLL order.'));
-      try{capture=await SmartCaptures.annotate(solve.id,{analysisConfig:{...capture.analysisConfig,phaseBoundaries:boundaries,boundarySource:'user'}});updatePhases();}catch(e){report(e.message);}
+      try{capture=await saveEdits({analysisConfig:{...capture.analysisConfig,phaseBoundaries:boundaries,boundarySource:'user'}});updatePhases();}catch(e){report(e.message);}
     });
     const threshold=n('input');threshold.type='number';threshold.min='100';threshold.max='10000';threshold.step='100';threshold.value=String(capture.analysisConfig?.pauseThresholdMs||500);threshold.setAttribute('aria-label',t('Pause threshold (ms)'));
-    const saveConfig=async()=>{try{capture=await SmartCaptures.annotate(solve.id,{analysisConfig:{...capture.analysisConfig,profile:profile.value,crossFace:face.value,lastLayerLandmarks:{},pauseThresholdMs:Math.max(100,Math.min(10000,Number(threshold.value)||500))}});updatePhases();}catch(e){report(e.message);}};
+    const saveConfig=async()=>{try{capture=await saveEdits({analysisConfig:{...capture.analysisConfig,profile:profile.value,crossFace:face.value,lastLayerLandmarks:{},algorithmMatches:[],pauseThresholdMs:Math.max(100,Math.min(10000,Number(threshold.value)||500))}});updatePhases();}catch(e){report(e.message);}};
     profile.onchange=face.onchange=threshold.onchange=saveConfig;
     const corrections=n('div',null,'sa-corrections');corrections.append(field('Phase boundary',phaseChoice),correction,field('Pause threshold (ms)',threshold));
     advancedBody.append(scramble,n('p',`${t('Inspection')}: ${seconds(capture.inspectionMs||0)}s · ${t('Timing')}: ${capture.timingMethod} · ${t('Scramble verified')}: ${capture.scrambleVerified?t('Yes'):t('No')}`,'sa-muted'),n('p','Phase times include the gap before the first turn of each phase. Range execution measures first turn to last turn.','sa-muted'),corrections);
     if(capture.qualityIssues?.length)advancedBody.append(n('p',capture.qualityIssues.join(' · '),'sa-warning'));advanced.append(advancedTitle,advancedBody);
-    const footer=n('footer',null,'sa-footer');footer.append(n('span',capture.simulated?'Simulated move data · not a hardware timing result':'Original turn evidence preserved','sa-muted'),btn('Copy reconstruction',async()=>report(t(await copy(capture.moves.map(m=>m.move).join(' '))?'Reconstruction copied':'Could not copy reconstruction')),'sa-btn sa-quiet'),btn('Export timed capture JSON',()=>download(`smart-cube-${solve.id}.json`,JSON.stringify(capture,null,2),'application/json'),'sa-btn sa-quiet'));
+    const rawNotation=capture.moves.map(m=>m.move).join(' ');
+    let copyNotation=rawNotation;
+    const footer=n('footer',null,'sa-footer');footer.append(n('span',capture.simulated?'Simulated move data · not a hardware timing result':'Original turn evidence preserved','sa-muted'),btn('Copy reconstruction',async()=>report(t(await copy(copyNotation)?'Reconstruction copied':'Could not copy reconstruction')),'sa-btn sa-quiet'),btn('Export timed capture JSON',()=>download(`smart-cube-${solve.id}.json`,JSON.stringify(capture,null,2),'application/json'),'sa-btn sa-quiet'));
 
     function updatePhases(){
-      const result=phases(capture,face.value);tbody.replaceChildren();markerBand.replaceChildren();markers.replaceChildren();algorithmCards.replaceChildren();
-      notation.textContent=result.length?result.filter(p=>p.endIndex>=p.startIndex).map(p=>`// ${p.name}\n${capture.moves.slice(p.startIndex,p.endIndex+1).map(m=>m.move).join(' ')}`).join('\n\n'):capture.moves.map(m=>m.move).join(' ');
-      phaseNote.textContent=result.length?t('Click a phase to jump to its final turn.'):t('Choose CFOP to see phase timings. Replay and range timing work for any method.');
+      const {cross,rows:result,matches}=analyzeCFOP(capture);tbody.replaceChildren();markerBand.replaceChildren();markers.replaceChildren();algorithmCards.replaceChildren();
+      const physicalMoves=sliceReplayMoves(capture,matches);
+      if(physicalMoves.length||replayMoves.length){
+        replayMoves=physicalMoves;
+        displayedStep=null;
+        preview.setReplay(capture.initialFacelets,replayMoves);
+        if(replayMoves.length)paintSliceReplay();else preview.set(visibleState,{instant:true});
+      }
+      const sections=result.filter(p=>p.endIndex>=p.startIndex).map(p=>{
+        const match=matches.find(r=>r.phase===p.name&&r.reconstruction);
+        return {name:p.name, turns:match?.reconstruction||capture.moves.slice(p.startIndex,p.endIndex+1).map(m=>m.move).join(' ')};
+      });
+      notation.textContent=sections.length?sections.map(p=>`// ${p.name}\n${p.turns}`).join('\n\n'):rawNotation;
+      copyNotation=sections.map(p=>p.turns).join(' ')||rawNotation;
+      phaseNote.textContent=result.length
+        ?t('{face} cross · Click a phase to jump to its final turn.',{face:cross})
+        :t('Choose CFOP to see phase timings. Replay and range timing work for any method.');
       if(capture.analysisConfig?.boundarySource==='scripted-demo')phaseNote.textContent=t('Scripted demo phases, checked against the cube state. Click a phase to jump to its final turn.');
       for(const p of result){const tr=n('tr');tr.tabIndex=0;tr.style.setProperty('--phase-color',phaseColor(p.inferredPhase||p.name));const name=n('td'),dot=n('i',null,'sa-phase-dot');name.append(dot,n('span',p.name));const progress=n('span',null,'sa-phase-row-bar');progress.style.width=`${duration?p.durationMs/duration*100:0}%`;name.append(progress);tr.append(name,n('td',(p.durationMs/1000).toFixed(2)+'s'),n('td',String(p.qtm)),n('td',p.durationMs>0?(p.qtm*1000/p.durationMs).toFixed(2):'—'));tr.onclick=()=>{stop();seek(p.endIndex);};tr.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();tr.click();}};tbody.append(tr);
         const marker=btn(`${p.name} ${(p.endMs/1000).toFixed(2)} s`,()=>{stop();seek(p.endIndex);},'sa-phase-slice');marker.style.setProperty('--phase-color',phaseColor(p.inferredPhase||p.name));marker.style.flex=String(Math.max(.03,duration?p.durationMs/duration:0));marker.textContent=p.inferredPhase||p.name;markerBand.append(marker);
       }
-      for(const r of capture.analysisConfig?.algorithmMatches||[]){const card=n('div',null,'sa-alg-card'),range=rangeStats(capture,r.startIndex,r.endIndex);card.append(n('strong',`${r.phase} · ${r.caseIds.join(' / ')}`),n('span',seconds(range.spanMs)+'s'),n('code',r.observed));algorithmCards.append(card);markers.append(btn(`${r.caseIds.join(' / ')} ${(range.startMs/1000).toFixed(2)} s`,()=>{stop();seek(r.startIndex);},'sa-alg-marker'));}
+      for(const r of matches){
+        const card=n('div',null,'sa-alg-card'),range=rangeStats(capture,r.startIndex,r.endIndex);
+        card.append(n('strong',`${r.phase} · ${r.caseIds.join(' / ')}`),n('span',seconds(range.spanMs)+'s'),n('code',r.inferred||r.observed));
+        if(r.inferred)card.append(n('small','Inferred slice notation · original turns in Moves','sa-muted'));
+        algorithmCards.append(card);
+        markers.append(btn(`${r.caseIds.join(' / ')} ${(range.startMs/1000).toFixed(2)} s`,()=>{stop();seek(r.startIndex);},'sa-alg-marker'));
+      }
       rows.forEach((row,i)=>row.classList.toggle('smart-pause',gaps[i]>=Number(threshold.value)));
     }
     content.append(metrics,workspace,reconstruction,chartPanel,range,advanced,footer);updatePhases();updateRange();paintAnnotations();seek(-1,0);
