@@ -22,6 +22,8 @@ export const PLUS2_MS     = 15000;   // past this -> +2
 export const DNF_MS       = 17000;   // past this -> DNF
 export const WARN_1_MS    = 8000;    // "8 seconds"
 export const WARN_2_MS    = 12000;   // "12 seconds"
+/** How far the running digits trail the solve clock — see _loop(). Display only. */
+export const DISPLAY_LAG_MS = 40;
 
 export class Timer extends EventTarget {
   constructor(cfg = {}) {
@@ -312,7 +314,15 @@ export class Timer extends EventTarget {
         // then jump backwards when its handler records the correct result.
         // All callbacks for a frame share frameAt; only the display uses it.
         // Start, splits and stop still use the input's exact timestamp.
-        this.elapsed = Math.max(0, frameAt - this.solveStart);
+        //
+        // frameAt alone is not enough in Firefox. It can run one or two more
+        // frames after the key physically landed but before the page receives
+        // it (the key is still crossing from the parent process), so those
+        // frames show time past the press and the stop steps the digits back
+        // (7.76 -> 7.77 -> 7.76 on a Zen recording). The display therefore
+        // runs DISPLAY_LAG_MS behind: too little to see on a running counter,
+        // and enough that the stop only ever moves the digits forward.
+        this.elapsed = Math.max(0, frameAt - this.solveStart - DISPLAY_LAG_MS);
         this.emit('tick', { elapsed: this.elapsed });
         this._raf = requestAnimationFrame(step);
       }
