@@ -155,11 +155,25 @@ function applyMove(stickers, n, tok) {
  * case" without losing track of where it went.
  */
 export function faceletsFor(scramble, n = 3, grey = null) {
+  return simulateFacelets(scramble, n, (f, r, c) => grey?.has(`${f}${r}${c}`) ? 'X' : f);
+}
+
+const rotationPermutations = new Map();
+export function rotateFacelets(facelets, rotation) {
+  if (!rotation) return facelets;
+  if (!rotationPermutations.has(rotation)) {
+    const grid = simulateFacelets(rotation, 3, (f, r, c) => FACES.indexOf(f) * 9 + r * 3 + c);
+    rotationPermutations.set(rotation, FACES.flatMap(f => grid[f].flat()));
+  }
+  return rotationPermutations.get(rotation).map(index => facelets[index]).join('');
+}
+
+function simulateFacelets(scramble, n, colorAt) {
   const stickers = [];
   for (const f of FACES) {
     for (let r = 0; r < n; r++) {
       for (let c = 0; c < n; c++) {
-        stickers.push({ c: grey && grey.has(`${f}${r}${c}`) ? 'X' : f, p: stickerPos(f, r, c, n) });
+        stickers.push({ c: colorAt(f, r, c), p: stickerPos(f, r, c, n) });
       }
     }
   }
@@ -176,7 +190,7 @@ export function faceletsFor(scramble, n = 3, grey = null) {
     out[f] = [];
     for (let r = 0; r < n; r++) {
       const row = [];
-      for (let c = 0; c < n; c++) row.push(at.get(key(stickerPos(f, r, c, n))) || f);
+      for (let c = 0; c < n; c++) row.push(at.get(key(stickerPos(f, r, c, n))) ?? f);
       out[f].push(row);
     }
   }

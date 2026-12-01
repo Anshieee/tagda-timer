@@ -44,6 +44,11 @@ The extra entry point activates only on localhost with `smartCubeDemo=1`.
 Normal timer startup does not load the simulator. The demo launcher binds to
 127.0.0.1 and leaves the ordinary development server unchanged.
 
+To open a real capture in the same analysis UI, run
+`npm run demo:smart-cube -- --capture "path/to/smart-cube-export.json"`.
+The browser opens the capture directly. The replay page also accepts a JSON
+file through its file picker and keeps edits in memory.
+
 `npm run test:smart-cube-demo` checks the GPU puzzle quaternion, unchanged logical
 state during rotation, recorded/replayed gyro, correction guidance, complete
 timed recording, exact algorithm matches, reconstruction and nine screen sizes.

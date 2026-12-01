@@ -18,7 +18,7 @@
    index.html on every deploy so users get it on their next visit instead.
    =========================================================== */
 
-const CACHE = 'tagda-v13'; // Refresh the virtual cube layout and statistics together.
+const CACHE = 'tagda-v14'; // Refresh smart-cube analysis and replay together.
 
 /* ponytail: time-based pickup of JS-only deploys; a build-step version file
    would make it instant if 3 days ever feels too slow. */
@@ -30,7 +30,7 @@ const STAMP = '/__sw-filled-at';
    it (and the page reports what it loaded at boot — see 'cache' below), so
    there is no list of every module here to fall out of date. */
 const PRECACHE = ['/', '/index.html',
-  '/css/smart-cube.css?v=182', '/js/smart-cube.js', '/js/smart-cube-core.js', '/js/smart-cube-preview.js', '/js/smart-cube-scramble.js',
+  '/css/smart-cube.css?v=188', '/js/smart-cube.js', '/js/smart-cube-core.js', '/js/smart-cube-preview.js', '/js/smart-cube-scramble.js',
   '/js/smart-cube-analysis.js', '/js/smart-cube-algorithms.js', '/js/smart-cube-gyro.js', '/js/cube3.js',
   '/js/sync-auth.js', '/js/sync.js', '/js/sync-queue.js', '/js/inspection-setting.js',
   '/js/algs.js', '/js/algsets.js', '/vendor/gan/gan-3.0.2.js'];

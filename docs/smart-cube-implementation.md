@@ -259,21 +259,20 @@ as two without cancelling inverse pairs. The optional chart uses trailing
 one-second QTM windows sampled every 100 ms, retaining quiet windows during pauses.
 The default highlighted-gap threshold is 500 ms and is editable.
 
-The default method profile is Unknown. Selecting CFOP and a cross face enables
-conservative state analysis: a boundary must survive the remaining analysed
-states, rather than accepting the first fleeting match. Unidentifiable boundaries
-say Unknown. Phase durations include entry gaps and add to execution time. The
-selected range can supply persistent manual Cross/F2L/OLL boundary corrections.
+Analysis checks the recorded states for a CFOP solve and cross face when the
+replay opens. The profile and cross face can be overridden. An aligned cross can
+be temporarily disturbed by a pair insertion. Later boundaries use the last-layer
+state and matching algorithm landmarks. Phase durations include entry gaps and
+add to execution time. Selected ranges can supply persistent boundary corrections.
 
-Exact algorithm analysis loads only on request. It compares the observed
-face-turn sequence against existing OLL/PLL alternatives, with explicit AUF and
-rotation handling. It does not infer slice/wide turns from unsensed movement.
-Unambiguous complete last-layer suffixes on a D cross can establish phase
-landmarks even when intermediate algorithm turns disturb F2L. Other cross faces
-retain state/manual analysis; suffix recognition currently targets D cross.
-Ambiguous AUF allocations and unmatched algorithms remain unnamed. Saved matches
-include case IDs, matching method, reference version and confidence. These are
-inferences, not measurements of recognition or thinking time.
+OLL and PLL matching expands catalog alternatives into the centre-relative face
+turns reported by the cube. It considers all four front faces for a cross,
+adjustments of the upper face, and the ordering of commuting opposite turns.
+Matched slice notation appears in the reconstruction with the rotation needed to
+read it from the capture's starting frame. In 3D playback, a matched slice with
+an unambiguous group of recorded turns animates as one middle-layer move. Step
+controls advance across the group together. The Moves tab and JSON retain the
+original reported turns and timestamps.
 
 Named move ranges, profile choices, pause settings and corrected boundaries
 persist separately from original move evidence. Reconstruction copy and versioned

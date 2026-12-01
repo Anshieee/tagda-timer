@@ -1,6 +1,7 @@
 import { netColors, onPuzzleColorsChanged } from './puzzle-colors.js';
 import { CubeView } from './cube.js';
 import { fromFacelets, CORNER_NAMES, EDGE_NAMES, FACES } from './cube3.js';
+import { rotateFacelets } from './cubenet.js';
 import { normalizeQuaternion, relativeQuaternion, rendererQuaternion, multiplyQuaternion, IDENTITY_QUATERNION } from './smart-cube-gyro.js';
 
 const maps = new WeakMap();
@@ -64,7 +65,7 @@ export class SmartPreview {
         await this.ready;
         if (!this.disposed && this.view.player) await this.prepare();
       }
-      this.set(this.state);
+      this.set(this.state,{rotation:this.rotation});
     });
     this.net(matchMedia('(prefers-reduced-motion: reduce)').matches);
     this.ready ??= Promise.resolve();
@@ -92,6 +93,7 @@ export class SmartPreview {
         this.baseOrientation=object?.quaternion.clone();
       }
       this.paintOrientation();
+      if(this.replayProgram)await this.prepareReplay();
       if(!this.disposed){this.root.classList.add('smart-3d-ready');this.paint();}
     } catch {if(!this.disposed)this.net(true);}
   }
@@ -99,10 +101,11 @@ export class SmartPreview {
     this.queuedTurns=(this.queuedTurns||0)+1;
     this.nextTurn={move,before,after};
   }
-  set(state, { instant = false } = {}) {
+  set(state, { instant = false, rotation = '' } = {}) {
     if(this.disposed)return;
     if(instant){this.nextTurn=null;this.queuedTurns=0;this.animatingUntil=0;}
     this.state=state;
+    this.rotation=rotation;
     if(!this.pending&&!this.disposed)this.pending=requestAnimationFrame(()=>{this.pending=0;this.paint();this.frame++;});
   }
   applyState(state) {
@@ -114,12 +117,55 @@ export class SmartPreview {
     this.view.player.pause?.();
     this.view.player.jumpToStart?.();
   }
+  setReplay(initial, moves) {
+    const alg=moves.map(turn=>turn.move).join(' ');
+    if(alg===this.replayProgram?.alg&&initial===this.replayProgram.initial)return;
+    this.replayProgram=alg ? {initial,alg,step:0,fraction:0,timestamps:null} : null;
+    if(this.replayProgram&&this.root.classList.contains('smart-3d-ready'))void this.prepareReplay();
+  }
+  async prepareReplay() {
+    const program=this.replayProgram,player=this.view.player;
+    if(!program||!this.kpuzzle||!player)return;
+    const model=player.experimentalModel;
+    try {
+      program.timestamps=null;
+      program.lastTimestamp=null;
+      this.applyState(program.initial);
+      model.alg.set(program.alg);
+      // Use the player's own move intervals for fractional animation. The
+      // replay supplies the recorded clock, including pauses between turns.
+      const indexer=await model.indexer.get();
+      if(this.disposed||program!==this.replayProgram||player!==this.view.player)return;
+      program.timestamps=Array.from({length:indexer.numAnimatedLeaves()},(_,index)=>indexer.indexToMoveStartTimestamp(index));
+      program.timestamps.push(indexer.algDuration());
+      this.replayAt(program.step,program.fraction);
+    } catch {
+      if(!this.disposed&&program===this.replayProgram&&player===this.view.player)this.net(true);
+    }
+  }
+  replayAt(step, fraction) {
+    const program=this.replayProgram;
+    if(!program)return;
+    program.step=step;
+    program.fraction=fraction;
+    if(!program.timestamps||this.root.classList.contains('smart-net'))return;
+    const start=program.timestamps[step],end=program.timestamps[step+1]??start;
+    const timestamp=start+(end-start)*fraction;
+    if(timestamp===program.lastTimestamp)return;
+    program.lastTimestamp=timestamp;
+    this.view.player.timestamp=timestamp;
+  }
   paint() {
     if(this.disposed)return;
-    this.stickers.forEach((s,i)=>{s.style.backgroundColor=netColors[this.state?.[i]]||'#48485c';});
+    const facelets=rotateFacelets(this.state,this.rotation);
+    this.stickers.forEach((s,i)=>{s.style.backgroundColor=netColors[facelets?.[i]]||'#48485c';});
     const turn=this.queuedTurns===1?this.nextTurn:null;
     this.nextTurn=null;this.queuedTurns=0;
     if(!this.kpuzzle||!this.state||this.root.classList.contains('smart-net'))return;
+    if(this.replayProgram){
+      this.replayAt(this.replayProgram.step,this.replayProgram.fraction);
+      return;
+    }
     try {
       if(turn&&this.state===turn.after&&this.applied===turn.before&&performance.now()>(this.animatingUntil||0)&&!matchMedia('(prefers-reduced-motion: reduce)').matches) {
         this.applyState(turn.before);this.view.addMove(turn.move);this.animatingUntil=performance.now()+110;
@@ -136,7 +182,8 @@ export class SmartPreview {
         this.starting = true;
         this.ready = this.prepare().finally(() => { this.starting = false; });
       }
-      this.set(this.state);
+      if(this.replayProgram)this.replayAt(this.replayProgram.step,this.replayProgram.fraction);
+      this.set(this.state,{rotation:this.rotation});
     }
     return this.ready || Promise.resolve();
   }
