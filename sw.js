@@ -18,7 +18,7 @@
    index.html on every deploy so users get it on their next visit instead.
    =========================================================== */
 
-const CACHE = 'tagda-v12'; // Restore i Carry 4 support and discard older GAN bundles.
+const CACHE = 'tagda-v13'; // Refresh the virtual cube layout and statistics together.
 
 /* ponytail: time-based pickup of JS-only deploys; a build-step version file
    would make it instant if 3 days ever feels too slow. */

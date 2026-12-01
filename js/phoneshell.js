@@ -24,7 +24,7 @@ import { isPhone, onPhoneChange } from './phone.js';
 import { newsUnread } from './news.js';
 import { openSheet, sheetRows, closeAllSheets } from './sheet.js';
 import { EVENTS, EVENT_ORDER, eventOf, modeOf, modesForEvent } from './events.js';
-import { eff, DNF, isMoveResult, resultsFor, averageOfRange, summarize, bestMean } from './stats.js';
+import { eff, DNF, isMoveResult, resultsFor, averageOfRange, summarize, bestMean, virtualTps } from './stats.js';
 import { CubeView } from './cube.js';
 import { renderDotTrend } from './charts.js';
 import { setFor } from './scramble.js';
@@ -535,12 +535,14 @@ export function openSolveSheet(solve, { focusNote = false } = {}) {
       ? averageOfRange(e, i + 1 - n, i + 1) : null);
     const fa = (v) => (v == null ? '—' : fmtResult(v, moves));
     const time = fmtSolve(solve) + (solve.penalty === '+2' && !moves ? '+' : '');
+    const tps = virtualTps(solve);
 
     const head = el('div', { class: 'ph-sv-head' },
       el('div', {},
         el('div', { class: 'ph-sv-when', text: `${t('Solve {n}', { n: i + 1 })} · ${solve.createdAt ? AGO(solve.createdAt) : ''}` }),
         el('div', { class: 'ph-sv-time' + (solve.penalty === 'DNF' ? ' dnf' : ''), text: time }),
-        el('div', { class: 'ph-sv-avgs' }, 'ao5 ', el('b', { text: fa(ao(5)) }), '  ·  ao12 ', el('b', { text: fa(ao(12)) }))),
+        el('div', { class: 'ph-sv-avgs' }, 'ao5 ', el('b', { text: fa(ao(5)) }), '  ·  ao12 ', el('b', { text: fa(ao(12)) })),
+        tps === null ? null : el('div', { class: 'ph-sv-avgs', text: t('{turns} turns · {tps} TPS', { turns: solve.virtualTurns, tps: tps.toFixed(2) }) })),
       iconBtn('ph-sv-close', t('Close'), I.close, () => sheet.close()));
 
     const pen = el('div', { class: 'ph-seg', role: 'group', 'aria-label': t('Penalty') },

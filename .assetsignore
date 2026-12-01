@@ -24,6 +24,7 @@ tools/verify-smart-cube-connection-ui.cjs
 
 # Interactive layout regression checks are source-only.
 tools/verify-interactive-layout.cjs
+tools/verify-virtual-cube.cjs
 js/layout-grid.check.mjs
 audit-qa
 # Replay durability checks use disposable profiles and do not ship.

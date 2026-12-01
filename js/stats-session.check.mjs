@@ -21,7 +21,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 const solve = (id, sessionId, createdAt, timeMs, extra = {}) =>
   ({ id, sessionId, createdAt, timeMs, penalty: 'none', scramble: 'R U', ...extra });
 
-function mount() {
+function mount({ includeVirtual = false } = {}) {
   const dom = new JSDOM('<div id="body"></div><div id="toasts"></div>');
   const errors = [];
   dom.window.addEventListener('error', event => errors.push(event.error));
@@ -32,6 +32,15 @@ function mount() {
   const current = [solve('a1', 'a', 20, 10000), solve('a2', 'a', 40, 12000, { penalty: '+2', cubeId: 'cube' })];
   const other = [solve('b1', 'b', 10, 8000, { cubeId: 'cube' }), solve('b2', 'b', 30, 9000, { penalty: 'DNF' })];
   const all = [...current, ...other];
+  if (includeVirtual) {
+    sessions.push({ id: 'v', name: 'Virtual · 3×3', virtual: true });
+    all.push(
+      solve('legacy', 'v', 50, 30000),
+      solve('tracked', 'v', 60, 20000, { virtualTurns: 60, penalty: '+2', inspectionMs: 16000 }),
+      solve('mixed', 'b', 70, 10000, { virtualTurns: 40 }),
+      solve('dnf', 'v', 80, 10000, { virtualTurns: 100, penalty: 'DNF' }),
+    );
+  }
   const rendered = {};
   let copied;
   const app = {
@@ -118,6 +127,29 @@ test('mixed all-session results keep move counts separate from milliseconds', as
   await tick();
   assert.deepEqual(h.rendered.histogram.map(s => s.id), ['fmc']);
   assert.equal(h.body.querySelectorAll('.group .bs-v')[1].textContent, '28');
+  h.dispose();
+});
+
+test('virtual scopes separate legacy and tagged solves, and export only measured TPS', async () => {
+  const h = mount({ includeVirtual: true });
+  const stat = name => [...h.body.querySelectorAll('.group .bs')]
+    .find(cell => cell.querySelector('.bs-k').textContent === name)?.querySelector('.bs-v').textContent;
+  h.change('Statistics session', '*virtual');
+  await tick();
+  assert.deepEqual(h.rendered.trend.map(s => s.id), ['legacy', 'tracked', 'mixed', 'dnf']);
+  assert.equal(stat('Average TPS'), '3.50');
+  assert.equal(stat('Best TPS'), '4.00');
+  [...h.body.querySelectorAll('button')].find(button => button.textContent === 'Copy selected stats').click();
+  assert.match(h.copied(), /Virtual cube TPS\n    average: 3\.50\n    best: 4\.00\n    measured solves: 2/);
+  assert.match(h.copied(), /60 turns, 3\.00 TPS/);
+  h.change('Statistics session', 'v');
+  await tick();
+  assert.equal(stat('solves'), '3');
+  assert.equal(stat('Average TPS'), '3.00');
+  h.change('Statistics session', '');
+  await tick();
+  assert.deepEqual(h.rendered.trend.map(s => s.id), ['b1', 'a1', 'b2', 'a2']);
+  assert.equal(stat('Average TPS'), undefined);
   h.dispose();
 });
 

@@ -14,7 +14,7 @@ import { PRESETS, TIMER_FONTS, SCRAMBLE_FONTS, UI_FONTS, DEFAULTS, exportTheme, 
 import { SHADER_NAMES } from './bg.js';
 import { summarize, byCase, eff, DNF, isMoveResult, bestAvg, currentAvg, bpaWpa, statWindow, bldSummary, relaySummary,
          groupStats, byHourOfDay, bySittingPosition, MIN_GROUP, SITTING_GAP_MS,
-         consistencySeries, CONS_SPREAD, sessionReport } from './stats.js';
+         consistencySeries, CONS_SPREAD, sessionReport, isVirtualSolve, virtualTps, virtualTpsStats } from './stats.js';
 import { statisticsAverages } from './average-settings.js';
 import { averageHeading, editAverage, averageEditToggle, setAverageEditing } from './average-editor.js';
 import { renderTrend, renderHistogram, renderHeatmap, renderCaseBars, renderGroupBars, renderConsistency } from './charts.js';
@@ -868,6 +868,7 @@ export function buildStatDetail(app, kind) {
  * buttons instead of the copy one.
  */
 function solveRow(app, s, n, gi, { trimmed = false, pinned = false } = {}) {
+  const tps = virtualTps(s);
   const scramble = (s.scramble || '').replace(/\s+/g, ' ').trim();
   const penalty = s.penalty === '+2' ? '+2 penalty' : s.penalty === 'DNF' ? 'DNF' : t('no penalty');
   return el('div', { class: `sd-row ${trimmed ? 'trimmed' : ''} ${s.penalty === 'DNF' ? 'dnf' : ''}` },
@@ -879,6 +880,7 @@ function solveRow(app, s, n, gi, { trimmed = false, pinned = false } = {}) {
         `solve #${gi + 1}`,
         pinned ? penalty : '',
         fmtDate(s.createdAt),
+        tps === null ? '' : t('{turns} turns · {tps} TPS', { turns: s.virtualTurns, tps: tps.toFixed(2) }),
         s.caseName || '',
         s.comment || '',
       ].filter(Boolean).join(' · ') }),
@@ -1809,12 +1811,17 @@ export function buildStats(app) {
       setAverageEditing(summary, editing);
     });
 
-    let scopedSolves = app.solves;
+    const allVirtual = '*virtual';
+    const virtualSessions = new Set(app.sessions.filter(s => s.virtual).map(s => s.id));
+    const isVirtualScope = id => id === allVirtual || virtualSessions.has(id);
+    const scopeSolves = (list, id) => list.filter(s => isVirtualSolve(s, virtualSessions) === isVirtualScope(id));
+    let scopedSolves = scopeSolves(app.solves, app.session.id);
     let scopeName = app.session.name;
     let selectedSession = app.session.id;
     const sessionPick = el('select', { class: 'inp', 'aria-label': t('Statistics session') },
       ...app.sessions.map(s => el('option', { value: s.id, text: s.name })),
-      el('option', { value: '', text: t('All sessions') }));
+      el('option', { value: '', text: t(virtualSessions.size ? 'All non-virtual sessions' : 'All sessions') }),
+      el('option', { value: allVirtual, text: t('All virtual cube sessions') }));
     sessionPick.value = selectedSession;
     const resultPick = el('select', { class: 'inp', 'aria-label': t('Result type') },
       el('option', { value: 'time', text: t('Timed solves') }),
@@ -1833,11 +1840,11 @@ export function buildStats(app) {
       status.textContent = t('Loading statistics…');
       try {
         const list = id === app.session.id ? app.solves
-          : id ? await Solves.bySession(id) : await app.allSolves();
+          : id && id !== allVirtual ? await Solves.bySession(id) : await app.allSolves();
         if (disposed || request !== revision) return;
-        scopedSolves = list;
+        scopedSolves = scopeSolves(list, id);
         selectedSession = id;
-        scopeName = id ? app.sessions.find(s => s.id === id)?.name || t('Session') : t('All sessions');
+        scopeName = sessionPick.selectedOptions[0].textContent;
         status.textContent = '';
         render();
         sessionPick.focus({ preventScroll: true });
@@ -1920,6 +1927,7 @@ export function buildStats(app) {
         isMoveResult(s) === (resultPick.value === 'moves')).sort((a, b) => a.createdAt - b.createdAt);
       body.replaceChildren();
       const st = summarize(solves);
+      const tps = isVirtualScope(selectedSession) ? virtualTpsStats(solves) : null;
       const cases = byCase(solves);
 
       const cell = (k, v, sub) => el('div', { class: 'bs' },
@@ -1957,6 +1965,10 @@ export function buildStats(app) {
             cell(t('std dev'), f(st.stdev)),
             cell('mo3', f(st.mo3)),
             ...averageCells,
+            ...(tps ? [
+              cell(t('Average TPS'), tps.mean?.toFixed(2) ?? '—', t('{n} measured solves', { n: tps.count })),
+              cell(t('Best TPS'), tps.best?.toFixed(2) ?? '—'),
+            ] : []),
             ...(() => {
               const bw = app.settings.showBpa !== false && bpaWpa(solves);
               return bw ? [cell('bpa / wpa', `${f(bw.bpa)} / ${f(bw.wpa)}`, t('next ao5 if the 5th is perfect / a DNF'))] : [];
@@ -1994,6 +2006,7 @@ export function buildStats(app) {
 
       // Where each solve sits in the session, for "solve #" labels on any subset.
       const at = new Map(solves.map((s, i) => [s, i]));
+      const physicalCube = isVirtualScope(selectedSession) ? '' : cubeId;
 
       const hoverInfo = el('div', { class: 'bs-sub', style: { minHeight: '1.2em' } });
       const trendHost = el('div');
@@ -2080,9 +2093,10 @@ export function buildStats(app) {
         }
       });
       body.append(trendCard);
-      drawTrend(filterByCube(solves, cubeId), []);
+      drawTrend(filterByCube(solves, physicalCube), []);
 
       (async () => {
+        if (isVirtualScope(selectedSession)) return;
         let owned = [];
         try { owned = await Gear.all(); } catch (err) { console.warn('[gear] chart filter unavailable', err); return; }
         if (!owned.length) return;
@@ -2180,19 +2194,18 @@ export function buildStats(app) {
         }) : [],
         t('a sitting ends at a break of {n} minutes or more · click a bar for its solves', { n: SITTING_GAP_MS / 60000 }));
 
-      /* The heatmap reads the whole store rather than this session, so it is the
-         one chart that can go stale while the panel is open: deleting solves
-         elsewhere in the drawer left the old grid on screen. Re-read on demand,
-         and hang the reloader off the host so anything that changes solves can
-         call it. */
+      // The practice heatmap follows the input type. Refresh it on solve changes.
+      const virtualHeatmap = isVirtualScope(selectedSession);
       const heatHost = el('div', { class: 'heat-host' });
       body.append(el('div', { class: 'chart-card' },
-        el('h4', { text: t('Practice heatmap — all events, last 12 months') }), heatHost));
+        el('h4', { text: t(virtualHeatmap ? 'Virtual cube practice — last 12 months'
+          : 'Practice heatmap — all events, last 12 months') }), heatHost));
       /* Thirteen months back covers the grid's year plus the part-week it
          opens on; only the timestamps are read, never the solves. */
       const drawHeat = () => {
         const since = new Date(); since.setMonth(since.getMonth() - 13);
-        return Solves.createdTimes(since.getTime()).then(times => renderHeatmap(heatHost, times));
+        const filter = virtualHeatmap || virtualSessions.size ? solve => isVirtualSolve(solve, virtualSessions) === virtualHeatmap : null;
+        return Solves.createdTimes(since.getTime(), filter).then(times => renderHeatmap(heatHost, times));
       };
       heatHost.refresh = drawHeat;
       drawHeat();

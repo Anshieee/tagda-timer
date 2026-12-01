@@ -11,6 +11,31 @@ export const DNF = Infinity;
 /** Does this solve's result count in moves rather than in milliseconds? */
 export const isMoveResult = (s) => Number.isFinite(s?.fmcMoves);
 
+export function isVirtualSolve(solve, virtualSessions) {
+  // Earlier virtual solves were identified by their session alone.
+  return (Number.isInteger(solve.virtualTurns) && solve.virtualTurns > 0) ||
+    (virtualSessions.has(solve.sessionId) && !solve.smartCube && !solve.race && !solve.competitionSetId);
+}
+
+export function virtualTps(solve) {
+  if (!Number.isInteger(solve?.virtualTurns) || solve.virtualTurns <= 0 ||
+      !Number.isFinite(solve.timeMs) || solve.timeMs <= 0 || solve.penalty === 'DNF') return null;
+  // Inspection and penalties do not change the measured turning time.
+  return solve.virtualTurns * 1000 / solve.timeMs;
+}
+
+export function virtualTpsStats(solves) {
+  let count = 0, sum = 0, best = null;
+  for (const solve of solves) {
+    const tps = virtualTps(solve);
+    if (tps === null) continue;
+    count++;
+    sum += tps;
+    best = Math.max(best ?? 0, tps);
+  }
+  return { count, mean: count ? sum / count : null, best };
+}
+
 /** A session can contain both kinds after changing event; never average their units together. */
 export const resultsFor = (solves, moves) => solves.filter(s => isMoveResult(s) === !!moves);
 
@@ -490,7 +515,17 @@ export function sessionReport(solves, date = new Date(), averageSizes = [5, 12, 
     const trim = trimCount(N);
     out.push(`Average: ${N < 3 ? f(null) : withSigma(averageOfRange(e, 0, N), 0, N, trim)}`);
   }
-  out.push(`Mean: ${f(st.mean)}`, '', 'Time List:');
+  out.push(`Mean: ${f(st.mean)}`);
+  const tps = virtualTpsStats(solves);
+  if (tps.count) {
+    out.push('', 'Virtual cube TPS',
+      `    average: ${tps.mean.toFixed(2)}`, `    best: ${tps.best.toFixed(2)}`, `    measured solves: ${tps.count}`);
+    solves.forEach((solve, i) => {
+      const speed = virtualTps(solve);
+      if (speed !== null) out.push(`    solve #${i + 1}: ${solve.virtualTurns} turns, ${speed.toFixed(2)} TPS`);
+    });
+  }
+  out.push('', 'Time List:');
 
   solves.forEach((s, i) => {
     const raw = moves ? s.fmcMoves : s.timeMs;
