@@ -513,7 +513,7 @@ body.zen #learn-bar { display: none; }
 /* ---------------- virtual cube ----------------
    The cube, its links and the clock reserve their own space. The available
    timer column, rather than the window width, decides when they stack. */
-#vcube-wrap { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 12px; width: 100%; min-width: 0; min-height: 0; }
+#vcube-wrap { display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); gap: 12px; width: 100%; min-width: 0; min-height: 0; }
 #vcube-frame { width: 100%; aspect-ratio: 1; min-width: 0; min-height: 0; overflow: hidden; }
 #vcube-holder, #vcube-holder twisty-player { width: 100%; height: 100%; }
 #vcube-holder { transform-origin: center; }
@@ -522,7 +522,9 @@ body.zen #learn-bar { display: none; }
 .vcube-tool-buttons > button { white-space: nowrap; }
 .vcube-text-link { padding: .35rem 0; border: 0; border-radius: 0; background: transparent; color: var(--text-dim); font-size: .875rem; cursor: pointer; }
 .vcube-text-link:hover { color: var(--text); text-decoration: underline; text-underline-offset: .2em; }
-body.timing #vcube-tools { visibility: hidden; }
+body:is(.timing, .inspecting) #vcube-tools { visibility: hidden; }
+#virtual-tps { color: var(--text-dim); font-size: .85rem; font-variant-numeric: tabular-nums; }
+body:is(.timing, .inspecting) #virtual-tps { visibility: hidden; }
 .vcube-angle-bar { margin: .5rem 0 1rem; padding: .65rem; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
 .vcube-settings-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .25rem; padding: .25rem; border-radius: 12px; background: var(--surface); }
 .vcube-settings-tabs > button { padding: .65rem .5rem; border-radius: 9px; color: var(--text-dim); font-size: .875rem; }
@@ -552,17 +554,23 @@ body[data-input="virtual"]:has(#drawer:not([hidden]) .vcube-settings:not(.settin
 }
 @media (max-width: 400px) { .vcube-bindings { column-gap: .5rem; } .vcube-key { min-width: 4.5rem; } }
 body[data-input="virtual"] #panel-cube { display: none; }
-body[data-input="virtual"]:not(.layout-custom) #app { overflow-y: auto; }
-body[data-input="virtual"]:not(.layout-custom) #stage { min-height: min-content; }
+/* Keep the stage in the viewport when focus fades the chrome. The histories
+   keep their own scroll area, and the cube sizes against the timer's row. */
+body[data-input="virtual"]:not(.layout-custom, .ph) #app {
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+body[data-input="virtual"]:not(.layout-custom, .ph) #stage { grid-template-rows: minmax(0, 1fr); }
 body[data-input="virtual"]:not(.layout-custom) #timer-zone {
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(8rem, .38fr);
-  align-items: center; align-content: center; justify-items: center;
+  grid-template-rows: minmax(0, 1fr);
+  align-items: center; align-content: safe center; justify-items: center;
   gap: clamp(16px, 2vw, 32px); padding-block: 16px;
-  min-height: min-content; container: virtual-stage / inline-size;
+  min-height: 0; container: virtual-stage / size;
 }
 body[data-input="virtual"]:not(.layout-custom) #vcube-wrap {
   grid-area: 1 / 1; position: relative; inset: auto; transform: none;
-  width: min(100%, 52dvh, 560px); aspect-ratio: auto;
+  grid-template-rows: auto auto;
+  width: min(100%, 52dvh, 560px, max(0px, 100cqh - 44px)); aspect-ratio: auto;
 }
 body[data-input="virtual"]:not(.layout-custom) #timer-core {
   grid-area: 1 / 2; position: relative; inset: auto; transform: none;
@@ -591,22 +599,42 @@ body[data-input="virtual"]:not(.layout-custom) :is(#timer-avgs, #last-row) {
     padding-inline-end: 440px;
   }
 }
-@container virtual-stage (max-width: 620px) {
+@container virtual-stage ((max-width: 620px) and (min-height: 480px)) or (max-width: 330px) {
   body[data-input="virtual"]:not(.layout-custom) #vcube-wrap {
-    grid-area: 1 / 1 / 2 / -1; width: min(100%, 40dvh, 460px);
+    grid-area: 1 / 1 / 2 / -1; width: min(100%, 40dvh, 460px, max(0px, 100cqh - 220px));
   }
   body[data-input="virtual"]:not(.layout-custom) #timer-core { grid-area: 2 / 1 / 3 / -1; }
   body[data-input="virtual"]:not(.layout-custom) :is(#timer-display, #inspect-num) {
     font-size: min(var(--timer-size), clamp(32px, 13cqw, 72px));
   }
 }
+@container virtual-stage (max-height: 300px) {
+  body[data-input="virtual"]:not(.layout-custom, .ph) #timer-core { gap: 4px; }
+  body[data-input="virtual"]:not(.layout-custom, .ph) #timer-hint { display: none; }
+  body[data-input="virtual"]:not(.layout-custom, .ph) #timer-avgs { margin-top: 4px; }
+}
 @media (max-width: 860px) {
-  body[data-input="virtual"]:not(.layout-custom) #stage { grid-template-rows: minmax(min-content, 1fr) auto; }
+  body[data-input="virtual"]:not(.layout-custom, .ph) #stage {
+    grid-template-rows: minmax(0, 1fr) min(24dvh, 170px);
+  }
+  body[data-input="virtual"]:not(.layout-custom, .ph) :is(#sidebar, #sidebar-right) { height: 100%; }
+  body[data-input="virtual"]:not(.layout-custom, .ph) #stage[data-sidebar="off"] {
+    grid-template-rows: minmax(0, 1fr) 0;
+  }
 }
 @media (max-width: 640px) {
-  body.ph[data-input="virtual"]:not(.layout-custom) #timer-zone { width: 100%; padding-block: 12px; gap: 16px; }
-  body.ph[data-input="virtual"]:not(.layout-custom) #vcube-wrap { width: min(100%, 32dvh, 320px); }
-  body.ph[data-input="virtual"]:not(.layout-custom) #timer-core { padding: 0; gap: 8px; }
+  body.ph[data-input="virtual"]:not(.layout-custom) #timer-zone {
+    width: 100%; padding-block: 8px; gap: 8px; container-type: inline-size; grid-template-rows: auto auto;
+  }
+  body.ph[data-input="virtual"]:not(.layout-custom) #timer-zone::before,
+  body.ph[data-input="virtual"]:not(.layout-custom) #timer-zone::after { content: none; }
+  body.ph[data-input="virtual"]:not(.layout-custom) #vcube-wrap {
+    grid-area: 1 / 1 / 2 / -1; width: min(100%, 28dvh, 300px);
+  }
+  body.ph[data-input="virtual"]:not(.layout-custom) #timer-core { grid-area: 2 / 1 / 3 / -1; padding: 0; gap: 6px; }
+  body.ph[data-input="virtual"]:not(.layout-custom) :is(#timer-display, #inspect-num) {
+    font-size: min(var(--timer-size), clamp(32px, 13cqw, 72px));
+  }
   body.ph[data-input="virtual"]:not(.layout-custom) #timer-hint { max-width: 100%; margin-top: 0; }
   body.ph[data-input="virtual"]:not(.layout-custom) #last-actions.empty { display: none; }
 }
@@ -616,7 +644,7 @@ body[data-input="virtual"]:not(.layout-custom) :is(#timer-avgs, #last-row) {
     grid-template-columns: minmax(0, 1fr) minmax(104px, .75fr); gap: 12px;
   }
   body.ph[data-input="virtual"]:not(.layout-custom) #vcube-wrap { display: contents; }
-  body.ph[data-input="virtual"]:not(.layout-custom) #vcube-frame { grid-area: 1 / 1; }
+  body.ph[data-input="virtual"]:not(.layout-custom) #vcube-frame { grid-area: 1 / 1; align-self: start; }
   body.ph[data-input="virtual"]:not(.layout-custom) #vcube-tools { grid-area: 2 / 1 / 3 / -1; }
   body.ph[data-input="virtual"]:not(.layout-custom) #timer-core { grid-area: 1 / 2; }
   body.ph[data-input="virtual"]:not(.layout-custom) :is(#timer-display, #inspect-num) {

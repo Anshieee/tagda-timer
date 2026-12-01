@@ -83,9 +83,25 @@ test('custom keys start at the first face turn, ignore repeats, and stop on a so
   assert.deepEqual(cube.moves, ["U'"]);
   cube.key('KeyB');
   assert.deepEqual(events, ['start', 'stop']);
+  assert.equal(cube.turns, 2);
   assert.deepEqual(played, ["U'", "R'"]);
   cube.key('KeyB');
   assert.equal(played.length, 2);
+  cube.restart();
+  assert.equal(cube.turns, 0);
+});
+
+test('whole-cube rotations count zero and a large-cube slice counts as one turn', () => {
+  const view = { host: { style: {} }, setOrbit() {}, configure() {}, setOrientation() {}, set() {}, addMove() {} };
+  const timer = { state: 'idle', start() { this.state = 'running'; }, stop() { this.state = 'idle'; } };
+  const cube = new VirtualCube(view, timer);
+  cube.configure({ virtualBindings: { KeyX: 'x', KeyM: "M'" }, virtualCamera: { latitude: 0, longitude: 0 } });
+  cube.reset({ puzzle: '4x4x4', n: 4, scramble: 'M' });
+  cube.key('KeyX');
+  assert.equal(timer.state, 'idle');
+  cube.key('KeyM');
+  assert.equal(timer.state, 'idle');
+  assert.equal(cube.turns, 1);
 });
 
 test('custom bindings preserve the current camera-relative move behaviour', () => {

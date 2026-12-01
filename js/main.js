@@ -25,7 +25,7 @@ import { mountMetro, metroExternal } from './metro.js';
 import { keepAwake } from './wakelock.js';
 import { initReplay, syncReplay, takeClip, hasReplay, openReplay, replayOpen, replayEnabled,
          onReplayChange, replayStatus, replaySupported, replayOff, setStackmatMic } from './replay.js';
-import { summarize, eff, DNF, isMoveResult, resultsFor, bestSingle, bestAvg, currentAvg, trimmedIndices, byCase, sessionBests, rollingSeries, statWindow, STAT_LABELS, goalProgress, bpaWpa } from './stats.js';
+import { summarize, eff, DNF, isMoveResult, resultsFor, bestSingle, bestAvg, currentAvg, trimmedIndices, byCase, sessionBests, rollingSeries, statWindow, STAT_LABELS, goalProgress, bpaWpa, virtualTps } from './stats.js';
 import { AVG_MIN, historyAverages, statisticsAverages, recordAverages } from './average-settings.js';
 import { solveAverageRecords } from './solve-records.js';
 import { averageHeading, editAverage, setAverageEditing } from './average-editor.js';
@@ -1699,6 +1699,7 @@ function wireTimer() {
     document.body.classList.toggle('holding', st === 'holding');
     document.body.classList.toggle('armed', st === 'ready');
     document.body.classList.toggle('timing', st === 'running');
+    if (virtualLive() && (st === 'inspecting' || st === 'running')) $('#app').scrollTop = 0;
     if (st === 'running' || st === 'idle') delete document.body.dataset.inspBand;
     updateHoldBar(st);
     metroExternal(st === 'running' && app.settings.metronome ? app.settings.metronomeBpm : 0);
@@ -2628,6 +2629,9 @@ function renderPhaseBreakdown(phasesMs, timeMs) {
 let pendingMisfire = null;
 
 async function onSolveFinished(res) {
+  const virtualTurns = virtualLive() ? vcube?.turns || null : null;
+  const context = { sessionId: app.session.id, event: app.settings.event,
+    mode: app.settings.mode, scramble: app.scramble };
   // Synchronous, inside the timer's 'stop': the clip of this attempt, if it was
   // filmed. It is only saved if the solve below is actually recorded.
   const clip = takeClip(res);
@@ -2701,19 +2705,26 @@ async function onSolveFinished(res) {
     toast(t('Misfire on your backup — that was the last attempt, so it counts as a DNF'), { kind: 'bad', hold: true });
   }
 
-  if (!sotd && !competitionTiming() && res.suspicious && app.settings.confirmShortSolves) {
+  if (virtualTurns == null && !sotd && !competitionTiming() && res.suspicious && app.settings.confirmShortSolves) {
     // A misfire is obvious the instant it happens — you felt the stack move.
     // No answer means keep the solve. It stays up long enough to read, and
     // starting the next solve closes it early (see the timer 'state' listener).
     pendingMisfire = confirmToast(t('{time} — misfire? Discard it?', { time: fmt(res.timeMs) }), t('discard'), { timeout: 5000 });
     const discard = await pendingMisfire;
     pendingMisfire = null;
-    if (discard) { clip?.discard?.(); timer.reset(); nextScramble(); return; }
+    if (discard) {
+      clip?.discard?.();
+      if (app.session.id === context.sessionId && app.scramble === context.scramble) {
+        timer.reset();
+        nextScramble();
+      }
+      return;
+    }
   }
 
   await recordSolve({
     timeMs: res.timeMs, penalty: res.penalty,
-    inspectionMs: res.inspectionMs, splits: res.splits, clip,
+    inspectionMs: res.inspectionMs, splits: res.splits, clip, virtualTurns, context,
   });
 }
 
@@ -2742,7 +2753,8 @@ function paintSolveResult() {
  * no second version of the PB logic to drift.
  */
 async function recordSolve({ timeMs, penalty = 'none', inspectionMs = 0, splits = null,
-                             scramble = null, fmcMoves = null, fmcSolution = '', fmcNotes = '', clip = null, smartCapture = null }) {
+                             scramble = null, fmcMoves = null, fmcSolution = '', fmcNotes = '', clip = null,
+                             smartCapture = null, virtualTurns = null, context = null }) {
   if (smartCapture && app.solves.some(s => s.id === smartCapture.id)) {
     const existing=app.solves.find(s => s.id === smartCapture.id);
     existing.smartCube={...existing.smartCube,completeness:smartCapture.completeness};
@@ -2752,16 +2764,17 @@ async function recordSolve({ timeMs, penalty = 'none', inspectionMs = 0, splits 
     if (app.session.id === smartCapture.context.sessionId && app.scramble?.scramble === smartCapture.context.scramble) nextScramble();
     return;
   }
-  const usedScramble = app.scramble;
+  const usedScramble = context ? context.scramble : app.scramble;
+  const sameContext = !context || (context.sessionId === app.session.id && context.event === app.settings.event);
   const race = raceCtl();
-  const racing = !smartCapture && !!(race?.inRoom && app.scramble?.race);
+  const racing = !smartCapture && !!(race?.inRoom && usedScramble?.race);
 
   /* The breakdown is computed once, here, and stored with the solve rather
      than recomputed during review: it is what the DNF post-mortem back-traces
      against, and a buffer changed next week must not silently rewrite the
      memo you actually used tonight. */
   let bld = null;
-  if (bldEvent()) {
+  if (sameContext && bldEvent()) {
     const rec = bldTraceable()
       ? traceRecord(app.scramble?.scramble || '', app.settings.bld)
       : null;
@@ -2771,7 +2784,7 @@ async function recordSolve({ timeMs, penalty = 'none', inspectionMs = 0, splits 
     }
   }
 
-  const phasesMs = multiphaseOn() ? multiphaseSplitsOf(splits, timeMs) : null;
+  const phasesMs = sameContext && multiphaseOn() ? multiphaseSplitsOf(splits, timeMs) : null;
 
   /* Every puzzle's own time, worked out from the same cumulative split list
      multiphase uses — the gaps between splits, with the last one being
@@ -2781,10 +2794,11 @@ async function recordSolve({ timeMs, penalty = 'none', inspectionMs = 0, splits 
        With per-puzzle presses off, retain the scrambles without splitMs:
      no individual puzzle times were measured. When splits are requested,
      only save a complete matching breakdown. */
-  const relaySplitMs = relayOn() ? multiphaseSplitsOf(splits, timeMs) : null;
-  const relayParts = (relayOn() && app.scramble?.parts?.length &&
-    (!app.settings.relaySplitEach || app.scramble.parts.length === relaySplitMs?.length))
-    ? app.scramble.parts.map((p, i) => ({
+  const relay = sameContext && relayOn();
+  const relaySplitMs = relay ? multiphaseSplitsOf(splits, timeMs) : null;
+  const relayParts = (relay && usedScramble?.parts?.length &&
+    (!app.settings.relaySplitEach || usedScramble.parts.length === relaySplitMs?.length))
+    ? usedScramble.parts.map((p, i) => ({
         event: p.event, scramble: p.scramble,
         ...(app.settings.relaySplitEach ? { splitMs: relaySplitMs[i] } : {}),
       }))
@@ -2792,24 +2806,25 @@ async function recordSolve({ timeMs, penalty = 'none', inspectionMs = 0, splits 
 
   const solve = {
     id: uid(),
-    sessionId: app.session.id,
-    event: app.settings.event,
-    mode: app.settings.mode,
+    sessionId: context?.sessionId ?? app.session.id,
+    event: context?.event ?? app.settings.event,
+    mode: context?.mode ?? app.settings.mode,
     /* Normally whatever is on screen. An FMC attempt hands its own over
        instead: the scramble it froze an hour ago is the one the solution was
        written for, whatever the board has moved on to since. */
-    scramble: scramble || app.scramble?.scramble || '',
-    caseId: app.scramble?.caseId || null,
-    caseName: app.scramble?.caseName || null,
+    scramble: scramble || usedScramble?.scramble || '',
+    caseId: usedScramble?.caseId || null,
+    caseName: usedScramble?.caseName || null,
     // Which cube it was done on, same shape as the case tag above. Null when
     // no gear is marked active, and absent entirely on every solve recorded
     // before the gear log existed — both mean "no evidence", not "any cube".
-    cubeId: app.gear?.activeId || null,
+    cubeId: virtualTurns == null ? app.gear?.activeId || null : null,
     timeMs,
     penalty,
     inspectionMs,
     comment: '',
     createdAt: Date.now(),
+    ...(virtualTurns != null ? { virtualTurns } : {}),
     // Tagged so a race time is always tellable from practice later, whichever
     // session it landed in.
     ...(racing ? { race: true, roomId: race.snap?.roomId || null } : {}),
@@ -2843,7 +2858,7 @@ async function recordSolve({ timeMs, penalty = 'none', inspectionMs = 0, splits 
   }
   // Membership and the solve commit atomically before any UI or replay keeps it.
   let inCompetition = false;
-  try { if (!smartCapture) inCompetition = await recordCompetitionSolve(solve); }
+  try { if (!smartCapture && sameContext) inCompetition = await recordCompetitionSolve(solve); }
   catch (err) {
     // Concurrent tabs or a changed context cannot cost the measured time.
     // Preserve it as ordinary practice and ask the user to resume the set.
@@ -2858,6 +2873,7 @@ async function recordSolve({ timeMs, penalty = 'none', inspectionMs = 0, splits 
   if (locallySaved) supportSolves.dispatchEvent(new Event('solve'));
   const sameSession = () => solve.sessionId === app.session.id;
   if (!sameSession()) {
+    if (locallySaved) app.sessionCounts.set(solve.sessionId, (app.sessionCounts.get(solve.sessionId) || 0) + 1);
     clip?.keep(solve, { pb: false });
     if (smartCapture && !locallySaved) throw new Error(t('Solve is unsaved. Retry or export recovery.'));
     return;
@@ -3019,6 +3035,10 @@ async function penalizeLast(p) {
 function syncLastActions() {
   const row = $('#last-actions');
   const last = shownSolve();
+  const tps = virtualLive() ? virtualTps(last) : null;
+  const pace = $('#virtual-tps');
+  pace.hidden = tps === null;
+  pace.textContent = tps === null ? '' : t('{turns} turns · {tps} TPS', { turns: last.virtualTurns, tps: tps.toFixed(2) });
   row.classList.toggle('empty', !last);
   const del = row.querySelector('[data-act="delete"]');
   if (del) del.hidden = !!last?.competitionSetId;
@@ -4020,9 +4040,11 @@ function solveMenu(solve, anchor) {
     renderAll();
     syncTimerDisplay();
   };
+  const tps = virtualTps(solve);
   popover(anchor, [
     ...(solve.competitionSetId ? [{ title: t('Competition Mode · attempt {n}', {n:solve.competitionAttempt}) }] : []),
     { title: `#${app.solves.indexOf(solve) + 1} · ${fmtResult(eff(solve), isMoveResult(solve))}` },
+    ...(tps === null ? [] : [{ title: t('{turns} turns · {tps} TPS', { turns: solve.virtualTurns, tps: tps.toFixed(2) }) }]),
     { label: t('No penalty'), on: solve.penalty === 'none', onSelect: () => setPenalty('none') },
     { label: '+2', badge: '2', on: solve.penalty === '+2', onSelect: () => setPenalty('+2') },
     { label: 'DNF', badge: 'D', on: solve.penalty === 'DNF', onSelect: () => setPenalty('DNF') },
@@ -4198,10 +4220,31 @@ async function refreshCounts() {
   app.sessionCounts = await Solves.countsBySession();
 }
 
-app.switchSession = async (id) => {
+let loadingSession = null;
+async function loadSessionSolves(session) {
+  const request = loadingSession = {};
+  app.solves = [];
+  try {
+    const solves = await Solves.bySession(session.id);
+    if (loadingSession !== request || app.session.id !== session.id) return false;
+    app.solves = solves;
+    lastStats = {};
+    resetHistoryWindow();
+    syncTimerDisplay();
+    return true;
+  } finally {
+    if (loadingSession === request) loadingSession = null;
+  }
+}
+
+app.switchSession = async (id, { keepVirtual = false } = {}) => {
   smartCube?.interrupt('Session changed');
-  const s = app.sessions.find(x => x.id === id);
-  if (!s) return;
+  let s = app.sessions.find(x => x.id === id);
+  if (!s || (s.virtual && competing())) return;
+  if (keepVirtual && !s.virtual && app.settings.inputMode === 'virtual' && virtualSize(s.event || app.settings.event)) {
+    s = sessionFor(s.event || app.settings.event, true);
+    id = s.id;
+  }
   /* Whether the scramble on screen is about to become the wrong one. Read
      before the switch, because after it app.settings.event is already the new
      session's — and a relay set takes seconds to make, so leaving the previous
@@ -4209,33 +4252,43 @@ app.switchSession = async (id) => {
   if (competitionTiming() && id !== app.session.id) await leaveCompetition();
   const changedEvent = !!s.event && s.event !== app.settings.event;
   const wasRelay = relayOn();
+  const wasVirtual = document.body.dataset.input === 'virtual' || virtualLive();
+  if (s.virtual) {
+    if (!app.session.virtual) app.settings.virtualReturnSession = app.session.id;
+    app.settings.inputMode = 'virtual';
+  } else if (!competing() && app.settings.inputMode === 'virtual' && virtualSize(s.event || app.settings.event)) {
+    app.settings.inputMode = 'timer';
+  }
+  if (wasVirtual || s.virtual) timer?.reset();
   app.session = s;
   app.settings.sessionId = id;
   if (s.event) { app.settings.event = s.event; syncEventConfig(); }
-  app.solves = await Solves.bySession(id);
-  lastStats = {};
-  resetHistoryWindow();          // a different session is a different list
-  syncTimerDisplay();
-  persist();
+  if (wasVirtual || s.virtual || document.body.dataset.input !== inputMode()) applyInputMode(false);
+  if (!await loadSessionSolves(s)) return;
+  const saved = persist({ immediate: wasVirtual || !!s.virtual });
   // Two relay sessions are the same event and different puzzle lists, so the
   // event alone does not settle whether the scramble has to be thrown away.
   refreshQueue(); nextScramble({ clear: changedEvent || wasRelay || relayOn() });
   renderAll();
+  await saved;
   await app.competitionContextChanged?.();
-  toast(t('Switched to {name}', { name: s.name }));
+  if (app.session.id === id) toast(t('Switched to {name}', { name: s.name }));
 };
 
 app.newSession = async () => {
-  const n = app.sessions.filter(s => s.event === app.settings.event).length + 1;
+  const virtual = virtualLive();
+  const n = app.sessions.filter(s => s.event === app.settings.event && !!s.virtual === virtual).length + 1;
+  const short = eventOf(app.settings.event).short;
   const s = {
     id: uid(),
-    name: `${eventOf(app.settings.event).short} · ${n}`,
+    name: virtual ? `Virtual · ${short} · ${n}` : `${short} · ${n}`,
     event: app.settings.event,
     createdAt: Date.now(),
     order: app.sessions.length,
     /* A new session started while a relay is on races the same list — "new
        session" is for a fresh set of averages, not a different relay. */
     ...(relayList() ? { relay: [...relayList()] } : {}),
+    ...(virtual ? { virtual: true } : {}),
   };
   await Sessions.put(s);
   app.sessions.push(s);
@@ -4317,7 +4370,7 @@ app.leaveRaceSession = async () => {
   const back = app.settings.raceReturnSession;
   app.setSetting('raceReturnSession', null);
   if (back && back !== app.session.id && app.sessions.some(x => x.id === back)) {
-    await app.switchSession(back);
+    await app.switchSession(back, { keepVirtual: true });
     return true;
   }
   return false;
@@ -4434,7 +4487,7 @@ async function clearSession() {
  * work would be the worst possible way to lose an attempt.
  */
 const timerInputLive = () => !app.layoutEditor?.editing && inputMode() === 'timer' && !movesMode()
-  && !raceCtl()?.locked() && !dailyCtl()?.locked();
+  && !loadingSession && !raceCtl()?.locked() && !dailyCtl()?.locked();
 
 /* The virtual cube is only a cube for 2x2 to 7x7. Chosen on any other event it
    falls back to the spacebar, rather than leaving that event with no way to time. */
@@ -4463,7 +4516,7 @@ const competeInputMode = (where) => app.settings[COMPETE_INPUT[where]]
 /* A Stackmat ignores timerInputLive, so the windows that shut the timer have
    to shut the mat too: in the SOTD window after your time is in, a mat solve
    was otherwise an ordinary solve on top of the "already done" line. */
-const stackmatShut = () => !!(app.layoutEditor?.editing || raceCtl()?.locked() || dailyCtl()?.locked());
+const stackmatShut = () => !!(loadingSession || app.layoutEditor?.editing || raceCtl()?.locked() || dailyCtl()?.locked());
 
 /** Re-apply the input source only when the one running is not the one there should be. Never mid-solve. */
 function syncInputMode() {
@@ -4573,6 +4626,7 @@ function applyInputView() {
 
 function applyInputMode(changed) {
   const mode = inputMode();
+  const sessionUpdate = syncVirtualSession();
   applyInputView();
 
   // Anything half-armed on the old source has to go, or a stale hold survives
@@ -4590,7 +4644,7 @@ function applyInputMode(changed) {
   if (changed && app.settings.inputMode === 'virtual' && mode !== 'virtual' && !competing()) {
     toast(t('The virtual cube is 2x2 to 7x7 — {event} stays on the spacebar', { event: eventOf(app.settings.event).short }), { long: true });
   }
-  syncVirtualSession().then((moved) => {
+  sessionUpdate.then((moved) => {
     if (!moved) return;
     renderAll();
     if (changed) toast(t(virtualLive() ? 'Virtual solves go in {name}' : 'Back to {name}', { name: app.session.name }));
@@ -4763,18 +4817,14 @@ async function syncVirtualSession() {
   const want = virtualLive();
   const ev = app.settings.event;
   if (want ? (app.session.virtual && app.session.event === ev) : !app.session.virtual) return false;
-  if (!app.session.virtual) app.settings.virtualReturnSession = app.session.id;
+  if (!app.session.virtual && !app.session.race) app.settings.virtualReturnSession = app.session.id;
   // Assigned before the first await, so a race or daily attempt that switches
   // session straight after this remembers the right one to come back to.
   const s = sessionFor(ev, want);
   app.session = s;
   app.settings.sessionId = s.id;
-  persist();
-  app.solves = await Solves.bySession(s.id);
-  lastStats = {};
-  resetHistoryWindow();
-  syncTimerDisplay();
-  return true;
+  void persist({ immediate: true });
+  return loadSessionSolves(s);
 }
 
 /* ---------------- typed times ---------------- */
@@ -4785,7 +4835,7 @@ function wireManualEntry() {
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    if (app.layoutEditor?.editing) return;
+    if (loadingSession || app.layoutEditor?.editing) return;
     const parsed = parseTimeInput(input.value);
     if (!parsed) {
       input.classList.remove('bad'); void input.offsetWidth; input.classList.add('bad');
@@ -4994,14 +5044,17 @@ function adoptCloudChanges() {
  * read was in flight, so a solve just finished cannot drop off the list.
  */
 const refreshFromCloud = debounce(async () => {
-  if (timer && timer.state !== 'idle' && timer.state !== 'cooldown') { refreshFromCloud(); return; }
+  if (loadingSession || (timer && timer.state !== 'idle' && timer.state !== 'cooldown')) { refreshFromCloud(); return; }
+  const sessionId = app.session.id;
   const before = app.solves.length;
-  app.sessions = await Sessions.all();
-  const here = app.sessions.find(s => s.id === app.session.id);
+  const sessions = await Sessions.all();
+  if (loadingSession || app.session.id !== sessionId) { refreshFromCloud(); return; }
+  app.sessions = sessions;
+  const here = app.sessions.find(s => s.id === sessionId);
   if (!here && app.sessions.length) { await app.switchSession(app.sessions[0].id); return; }
   if (here) app.session = here;
-  const solves = await Solves.bySession(app.session.id);
-  if (app.solves.length !== before) { refreshFromCloud(); return; }
+  const solves = await Solves.bySession(sessionId);
+  if (loadingSession || app.session.id !== sessionId || app.solves.length !== before) { refreshFromCloud(); return; }
   app.solves = solves;
   await refreshCounts();
   lastStats = {};
@@ -5655,6 +5708,10 @@ app.setSetting = (k, v) => {
   if (k === 'inputMode') smartCubeInputRequested = false;
   if (k === 'inspection') chooseInspection(app.settings, v);
   else app.settings[k] = v;
+  if (k === 'inputMode') {
+    applyAll(k);
+    return persist({ immediate: true });
+  }
   const saved = persist({ immediate: k === 'inspection' || String(k).startsWith('virtual') || ['histAvgCols','statsAvgCols','interactiveResizing','smartCubeSize','smartCubeHints','smartCubeNet','smartCubeGyro'].includes(k) });
   applyAll(k);
   return saved;
@@ -5834,7 +5891,9 @@ async function setEvent(id) {
   app.settings.event = id;
   // A virtual session belongs to one event: changing event moves you to that
   // event's virtual session rather than relabelling this one.
-  if (!await syncVirtualSession()) {
+  const moved = await syncVirtualSession();
+  if (app.settings.event !== id) return;
+  if (!moved) {
     app.session.event = id;
     await Sessions.put(app.session);
   }
@@ -5888,7 +5947,7 @@ async function setMode(id) {
   if (competitionTiming()) await leaveCompetition();
   modeWanted = id;
   await loadSetFor(id);
-  const trainer = MODES[id]?.kind === 'case' ? await trainingSession(id, app.settings.event) : null;
+  const trainer = !virtualLive() && MODES[id]?.kind === 'case' ? await trainingSession(id, app.settings.event) : null;
   /* Two picks whose case lists load at different speeds: the last one clicked
      wins, not the last one to arrive. */
   if (modeWanted !== id) return;
@@ -6323,7 +6382,7 @@ function wireInput() {
      controls in the Settings links keep their native keyboard behaviour. */
   let vSpace = false;
   document.addEventListener('keydown', (e) => {
-    if (!vcube || !virtualLive() || isTyping() || modalOpen() || e.target.closest('#vcube-tools')) return;
+    if (!vcube || !virtualLive() || !app.session.virtual || loadingSession || isTyping() || modalOpen() || e.target.closest('#vcube-tools')) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (!e.shiftKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.code)) {
       e.preventDefault(); e.stopImmediatePropagation();

@@ -95,6 +95,7 @@ export class VirtualCube {
     this.last = null;
     this.moves = [];
     this.armed = false;      // a scramble is on the cube and it has not been solved yet
+    this.turns = 0;
     this.keymap = KEYMAP;
   }
 
@@ -117,6 +118,7 @@ export class VirtualCube {
   reset({ puzzle, n, orientation = '', scramble = '' }) {
     this.last = { puzzle, n, orientation, scramble };
     this.moves = [];
+    this.turns = 0;
     this.armed = !!scramble.trim();
     this.view.configure(puzzle, '3D');
     this.view.setOrientation(orientation);
@@ -146,14 +148,19 @@ export class VirtualCube {
     // swallow too: never start a clock on a cube that is already solved.
     if (repeat || !this.armed) return true;
     const t = this.timer;
+    const turning = toks.some(tok => !isRotation(tok));
+    if (turning) {
+      if (t.state === 'idle' || t.state === 'inspecting') t.start();
+      // A slice on a big cube expands into several animation moves.
+      if (t.state === 'running') this.turns++;
+    }
     for (const tok of toks.map(k => remap(k, this.map))) {
-      if (!isRotation(tok) && (t.state === 'idle' || t.state === 'inspecting')) t.start();
       this.moves.push(tok);
       this.view.addMove(tok);
     }
     // ponytail: re-simulates scramble + every move per turn — ~1ms on a 7x7 at
     // a few hundred moves; keep the sticker state between turns if that grows.
-    if (t.state === 'running' && !toks.every(isRotation)) {
+    if (t.state === 'running' && turning) {
       const { orientation, scramble, n } = this.last;
       if (isSolved(`${orientation} ${scramble} ${this.moves.join(' ')}`, n)) {
         this.armed = false;

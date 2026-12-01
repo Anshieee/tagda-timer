@@ -427,8 +427,13 @@ export const Solves = {
   /* When each solve from `since` onwards was done, oldest first — all the
      practice heatmap needs. Reads the byCreated index keys only, so no solve
      object is built; recovery rows are applied as in countsBySession(). */
-  async createdTimes(since = 0) {
+  async createdTimes(since = 0, filter = null) {
     const index = (await tx('solves')).index('byCreated');
+    if (filter) {
+      const list = await wrap(index.getAll(IDBKeyRange.lowerBound(since)));
+      return overlay('solves', list).filter(s => s.createdAt >= since && filter(s))
+        .map(s => s.createdAt).sort((a, b) => a - b);
+    }
     const times = [];
     await new Promise((resolve, reject) => {
       const req = index.openKeyCursor(IDBKeyRange.lowerBound(since));
