@@ -111,7 +111,7 @@ export const LOCAL_ONLY_SETTINGS = ['sessionId', 'event', 'mode', 'raceReturnSes
   'webcamReplay', 'webcamDevice', 'webcamLabel', 'webcamQuality', 'webcamSync', 'webcamCrop', 'webcamKeepOn',
   'webcamSound', 'webcamMic', 'webcamMicLabel', 'webcamUnmute',
   // Uploading is a decision made on the machine with the camera, not one to arrive from another.
-  'sotdShareAuto', 'sotdShareSound'];
+  'sotdShareAuto', 'sotdShareSound', 'spotifyShareCard'];
 
 /* ---------------------------------------------------------
    Pure helpers — no network, no IndexedDB. Exported for tests.

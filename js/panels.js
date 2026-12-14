@@ -1001,6 +1001,12 @@ export function buildSpotify(app) {
         ));
       }
 
+      body.append(group(t('Share cards'),
+        row(t('Show song on share cards'), toggle(app.settings.spotifyShareCard,
+          v => set('spotifyShareCard', v)),
+          t('Save the song playing at the finish in this browser. Turn off to hide songs on all cards.')),
+      ));
+
       /* ---- the escape hatch, folded away ----
          The built-in app is capped at 5 listed users by Spotify, and there is
          no way to raise that. Anyone past the cap can point the timer at an app

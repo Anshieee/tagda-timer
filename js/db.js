@@ -376,7 +376,11 @@ export const Solves = {
       const store = tr.objectStore('solves');
       const rows = await Promise.all(ids.map(id => wrap(store.get(id))));
       if (rows.some(s => s?.competitionSetId)) throw new Error(t('Competition attempts belong to a set. Delete the entire average.'));
-      ids.forEach(id => { store.delete(id); tr.objectStore('smartCubeCaptures').delete(id); });
+      ids.forEach(id => {
+        store.delete(id);
+        tr.objectStore('smartCubeCaptures').delete(id);
+        tr.objectStore('kv').delete(songKey(id));
+      });
       const active = await wrap(tr.objectStore('kv').get('smartCube.active'));
       if (active && ids.includes(active.id)) tr.objectStore('kv').delete('smartCube.active');
     });
@@ -522,6 +526,13 @@ for (const [name, api] of [['solves', Solves], ['sessions', Sessions]]) {
   const originalGet = api.get;
   api.get = async id => recovery.has(`${name}:${id}`) ? recovery.get(`${name}:${id}`).value : originalGet.call(api, id);
 }
+
+// Keep listening history out of synced solve records and backups.
+const songKey = id => 'solveSong:' + id;
+export const SolveSongs = {
+  get: id => LocalMetadata.get(songKey(id)),
+  set: (id, song) => LocalMetadata.set(songKey(id), song),
+};
 
 // Bookkeeping is deliberately outside KV's write hook and normal health writes.
 export const LocalMetadata = {
@@ -873,7 +884,12 @@ export const CompetitionSets = {
       const rows = await wrap(tr.objectStore('solves').index('byCompetition').getAll(id));
       const ids = [...new Set([...c.solveIds, ...rows.map(s => s.id)])];
       tomb.competitionSets ||= {}; tomb.competitionSets[id] = Date.now();
-      tomb.solves ||= {}; ids.forEach(sid => { tomb.solves[sid] = Date.now(); tr.objectStore('solves').delete(sid); });
+      tomb.solves ||= {};
+      ids.forEach(sid => {
+        tomb.solves[sid] = Date.now();
+        tr.objectStore('solves').delete(sid);
+        tr.objectStore('kv').delete(songKey(sid));
+      });
       tr.objectStore('competitionSets').delete(id);
       tr.objectStore('kv').put(tomb, TOMBSTONE_KEY);
       // Media is a separate local database. Persist cleanup in the same commit

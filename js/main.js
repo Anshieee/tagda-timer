@@ -6,7 +6,7 @@ import { t, translateDOM } from './i18n.js';
 
 import { $, $$, el, uid, fmt, fmtLive, fmtResult, clamp, copy, download, toCSV, debounce,
          parseTimeInput, parseScrambleList, parseGoal, hasWebGL } from './util.js';
-import { Solves, SmartCaptures, Sessions, KV, Assets, LetterPairs, importAll, onWrite, onLocalStatus, memoryOnly } from './db.js';
+import { Solves, SolveSongs, SmartCaptures, Sessions, KV, Assets, LetterPairs, importAll, onWrite, onLocalStatus, memoryOnly } from './db.js';
 import { initCompetition, competitionOpen, competitionTiming, recordCompetitionSolve, rememberCompetitionScramble, leaveCompetition } from './competition.js';
 import { competitionResult } from './competition-stats.js';
 import { activeGearId, Gear, gearLabel } from './gear.js';
@@ -2903,6 +2903,7 @@ async function recordSolve({ timeMs, penalty = 'none', inspectionMs = 0, splits 
   const sizes = recordAverages(app.settings);
   if (solve.sessionId === app.session.id) celebrateAtStop(solve, result, bestSingleRecord, comparable, sizes);
 
+  const song = app.settings.spotifyShareCard ? currentSolveSong() : null;
   // Membership and the solve commit atomically before any UI or replay keeps it.
   let inCompetition = false;
   try { if (!smartCapture && sameContext) inCompetition = await recordCompetitionSolve(solve); }
@@ -2916,6 +2917,9 @@ async function recordSolve({ timeMs, penalty = 'none', inspectionMs = 0, splits 
   if (!inCompetition) {
     try { await Solves.put(solve, smartCapture); }
     catch (error) { locallySaved = false; console.warn('[db] solve retained for recovery', error); }
+  }
+  if (locallySaved && song) {
+    SolveSongs.set(solve.id, song).catch(err => console.warn('[spotify] song not saved', err));
   }
   if (locallySaved) supportSolves.dispatchEvent(new Event('solve'));
   const sameSession = () => solve.sessionId === app.session.id;
@@ -5329,6 +5333,7 @@ function wireSpotify() {
 
   spotify.addEventListener('status', (e) => {
     const { state, detail } = e.detail;
+    if (state === 'error' && npAt) npAt.stale = true;
     if (state === 'disconnected' && detail) toast('Spotify disconnected — link it again in Appearance', { kind: 'bad' });
     if (state === 'error' && detail) console.warn('[spotify]', detail);
     /* The allowlist refusal. This used to fall through to the generic error
@@ -5377,6 +5382,17 @@ function bgFromTheme() {
 
 let npClock = null;                 // interval that walks the bar between polls
 let npAt = null;                    // {progressMs, durationMs, playing, stamp}
+let npTrack = null;
+
+function currentSolveSong() {
+  // The palette can fail or arrive late. Use the player directly and skip
+  // stale polls or a track that has already reached its end.
+  if (!spotify?.connected || accessDenied || !npTrack?.title || !npAt?.playing || npAt.stale ||
+      performance.now() - npAt.stamp > 10000 ||
+      (npAt.durationMs && currentProgress() >= npAt.durationMs)) return null;
+  const { title, artist, artUrl } = npTrack;
+  return { title, artist, artUrl };
+}
 // A standing reason the controls cannot work, as {reason, msg}. Kept as the
 // reason and not just the sentence, so it can be re-evaluated rather than
 // lingering after the thing it complained about has been fixed.
@@ -5424,6 +5440,7 @@ function syncSpotifyPanel() {
 app.syncSpotifyPanel = syncSpotifyPanel;
 
 function paintNowPlaying(track) {
+  npTrack = track;
   const art = $('#np-art'), title = $('#np-title'), artist = $('#np-artist');
   const card = $('#np-card'), prog = $('#np-progress');
   if (!art) return;
@@ -5666,10 +5683,15 @@ app.spotifyState = () => {
    ========================================================= */
 /* The card renderer and the cube-net drawing it needs are ~26KB that only
    matter once someone actually asks for a card, so they arrive on the click. */
+async function shareSingle(m, solve, index) {
+  const song = app.settings.spotifyShareCard ? await SolveSongs.get(solve.id).catch(() => null) : null;
+  return m.shareSolve(solve, { index, song });
+}
+
 app.shareSolveCard = async (solve) => {
   let m;
   try { m = await loadShare(); } catch (err) { return lazyFailed(t('the share card'), err); }
-  return m.shareSolve(solve, { index: app.solves.indexOf(solve) + 1 });
+  return shareSingle(m, solve, app.solves.indexOf(solve) + 1);
 };
 
 /**
@@ -5694,7 +5716,7 @@ app.shareAverageCard = async (kind) => {
   // A single has no window of its own to show — it is one solve, so it gets
   // the solve card.
   if (kind === 'best' || kind === 'best-single') {
-    return m.shareSolve(w.list[0], { index: app.solves.indexOf(w.list[0]) + 1 });
+    return shareSingle(m, w.list[0], app.solves.indexOf(w.list[0]) + 1);
   }
 
   // The session mean is every solve there has ever been; a card with four
