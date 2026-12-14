@@ -1,0 +1,53 @@
+/* Use the existing sync engine's acknowledgements and remote-change notices.
+ * No sharing credential is persisted on the client and no offline share
+ * management write is queued. Only an opted-in account gets refresh calls. */
+const ROOT = '/api/v1/stats';
+export async function statsShareRequest(user, path = '/share', method = 'GET', fetcher = fetch, signal) {
+  if (!user || !user.uid) throw new Error('account-required');
+  const token = await user.getIdToken();
+  const r = await fetcher(ROOT + path, { method, headers: { authorization: `Bearer ${token}` }, cache: 'no-store', credentials: 'omit', signal });
+  if (!r.ok) throw new Error(`stats-share-${r.status}`);
+  return r.json();
+}
+export function watchStatsSharing(sdk, user, { request = statsShareRequest, delay = 2000, retry = 5000 } = {}) {
+  let stopped = false, enabled = false, timer = null, running = false, dirty = false, backoff = retry;
+  let controller = null;
+  function schedule(wait = delay) {
+    if (stopped || !enabled) return;
+    dirty = true;
+    if (running || timer !== null) return;
+    timer = setTimeout(run, wait);
+  }
+  async function run() {
+    timer = null;
+    if (stopped || !enabled || sdk.auth.currentUser?.uid !== user.uid || !dirty) return;
+    running = true; dirty = false;
+    controller = new AbortController();
+    try {
+      await request(user, '/refresh', 'POST', fetch, controller.signal);
+      backoff = retry;
+    } catch {
+      if (!stopped && enabled) { dirty = true; backoff = Math.min(backoff * 2, 60000); }
+    } finally {
+      controller = null; running = false;
+      if (dirty) schedule(backoff === retry ? delay : backoff);
+    }
+  }
+  const unsub = sdk.onValue(sdk.ref(sdk.db, `users/${user.uid}/statsShare/digest`), snap => {
+    if (stopped) return;
+    enabled = typeof snap.val() === 'string' && /^[a-f0-9]{64}$/.test(snap.val());
+    if (enabled) schedule();
+    else { clearTimeout(timer); timer = null; dirty = false; controller?.abort(); }
+  }, () => { enabled = false; dirty = false; clearTimeout(timer); timer = null; controller?.abort(); });
+  const online = () => schedule(0);
+  globalThis.addEventListener?.('online', online);
+  return { changed: schedule, stop() {
+    stopped = true; clearTimeout(timer); controller?.abort(); unsub();
+    globalThis.removeEventListener?.('online', online);
+  } };
+}
+export function changesSolves(entry, uid) {
+  const prefix = `users/${uid}/solves`;
+  const match = path => path === prefix || (typeof path === 'string' && path.startsWith(prefix + '/'));
+  return entry?.kind === 'update' ? Object.keys(entry.updates || {}).some(match) : match(entry?.path);
+}

@@ -12,7 +12,7 @@
   "assets": {
     "directory": ".",
     "binding": "ASSETS",
-    "run_worker_first": ["/__/auth/*", "/replay/*", "/turn", "/rate"],
+    "run_worker_first": ["/__/auth/*", "/replay/*", "/turn", "/rate", "/api/v1/stats", "/api/v1/stats/*"],
     // /algs.html -> /algs, like cleanUrls did on Vercel.
     "html_handling": "auto-trailing-slash",
     // An address with no file gets 404.html, with a 404 status (Vercel does the same on its own).

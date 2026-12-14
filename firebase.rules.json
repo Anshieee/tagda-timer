@@ -9,6 +9,7 @@
         ".write": "(auth != null && auth.uid === $uid) || (auth != null && auth.token.firebase.sign_in_provider === 'google.com' && root.child('admins/' + auth.uid).val() === true && !newData.exists())",
 
         "solves": {
+          ".indexOn": ["createdAt"],
           "$id": {
             ".validate": "newData.hasChildren(['id', 'createdAt']) && newData.child('id').val() === $id && (!newData.child('smartCube').exists() || !root.child('users').child($uid).child('smartCubeDeleted').child($id).exists())",
             "id":           { ".validate": "newData.isString() && newData.val().length <= 64" },
@@ -121,6 +122,32 @@
         "gearLog":     { "$id":   { ".validate": "newData.hasChildren(['id', 'gearId']) && newData.child('id').val() === $id" } },
         "letterPairs": { "$pair": { ".validate": "newData.hasChildren(['pair']) && newData.child('pair').val() === $pair" } },
         "kv":          { "$key":  { ".validate": "$key.beginsWith('alglib') || $key === 'xp1Settings' || $key === 'xp1History'" } },
+
+        "statsShare": {
+          ".validate": "auth != null && auth.uid === $uid && auth.token.firebase.sign_in_provider === 'google.com' && newData.hasChildren(['digest', 'snapshots'])",
+          "digest": {
+            ".validate": "newData.isString() && newData.val().matches(/^[a-f0-9]{64}$/)"
+          },
+          "snapshots": {
+            ".validate": "newData.hasChild(newData.parent().child('digest').val())",
+            "$digest": {
+              ".read": "auth != null && auth.uid === 'tagda-stats-reader' && auth.token.firebase.sign_in_provider === 'custom' && $digest === root.child('users').child($uid).child('statsShare').child('digest').val() && data.exists()",
+              ".validate": "$digest === newData.parent().parent().child('digest').val() && newData.hasChildren(['updatedAt', 'payload'])",
+              "updatedAt": {
+                ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= now"
+              },
+              "payload": {
+                ".validate": "newData.isString() && newData.val().length <= 1000000"
+              },
+              "$other": {
+                ".validate": false
+              }
+            }
+          },
+          "$other": {
+            ".validate": false
+          }
+        },
 
         "$other": { ".validate": false }
       }
