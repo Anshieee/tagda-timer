@@ -50,7 +50,6 @@
     "fake-indexeddb": "6.2.5"
   },
   "dependencies": {
-    "gan-web-bluetooth": "3.0.2",
-    "smartcube-web-bluetooth": "github:poliva/smartcube-web-bluetooth#2077416d6c828ec926dee424cf1bbfe4c0f25a47"
+    "gan-web-bluetooth": "3.0.2"
   }
 }

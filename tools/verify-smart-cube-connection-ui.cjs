@@ -86,7 +86,7 @@ const base = process.argv[2] || 'http://127.0.0.1:5388';
     await page.screenshot({path:'docs/smart-cube-connection-settings.png'});
     console.log('PASS: distinct searchable Bluetooth row, live chooser activation, cancellation keeps keyboard, pairing switches input and shows model/battery');
 
-    const moyu = row.getByRole('button',{name:'Connect MoYu',exact:true});
+    const moyu = row.getByRole('button',{name:'Connect MoYu V11 AI',exact:true});
     await row.getByRole('button',{name:'Disconnect',exact:true}).click();
     await moyu.waitFor();
     await page.evaluate(() => { window.__cubeCancel=true; });
@@ -175,7 +175,7 @@ const base = process.argv[2] || 'http://127.0.0.1:5388';
     const unavailable=noBluetooth.locator('.smart-device-row');
     await unavailable.getByText('Bluetooth unavailable',{exact:true}).waitFor();
     assert.equal(await unavailable.getByRole('button',{name:'Connect GAN',exact:true}).isDisabled(),true);
-    assert.equal(await unavailable.getByRole('button',{name:'Connect MoYu',exact:true}).isDisabled(),true);
+    assert.equal(await unavailable.getByRole('button',{name:'Connect MoYu V11 AI',exact:true}).isDisabled(),true);
     console.log('PASS: unsupported browser explains Bluetooth availability and disables pairing');
     await unsupported.close();
     await context.close();

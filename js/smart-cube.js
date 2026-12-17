@@ -21,7 +21,7 @@ export class SmartCubeController {
     this.settingsButton.className='smart-device-settings';
     this.settingsButton.title=t('Cube settings');this.settingsButton.setAttribute('aria-label',t('Cube settings'));
     this.settingsButton.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M9 3h6l1 3 3 1 2 5-2 5-3 1-1 3H9l-1-3-3-1-2-5 2-5 3-1z"/><circle cx="12" cy="12" r="3"/></svg>';
-    this.moyuButton=button('Connect MoYu',()=>this.connect('moyu'));this.moyuButton.className='smart-live-connect';
+    this.moyuButton=button('Connect MoYu V11 AI',()=>this.connect('moyu'));this.moyuButton.className='smart-live-connect';
     header.append(this.status,this.connectButton,this.moyuButton,this.settingsButton);
     const previewHost=document.createElement('div');previewHost.className='smart-live-cube';this.preview=new SmartPreview(previewHost);
     this.message=document.createElement('p');this.message.className='smart-live-message';
@@ -227,6 +227,7 @@ export class SmartCubeController {
     this.interrupt(reason); ++this.epoch;
     this.subscription?.unsubscribe(); this.subscription = null;
     const conn = this.connection; this.connection = null; this.stream = null;
+    this.activeProtocol = null; this.brand = null;
     this.hardware = null; this.deviceName = ''; this.battery = null;
     this.latestGyro=null;this.gyroSamples=0;this.preview.clearOrientation();
     this.connectionState = 'disconnected';
@@ -358,7 +359,7 @@ export class SmartCubeController {
     text(this.connectButton,this.connection?'Disconnect':'Connect GAN');
     this.connectButton.disabled=!this.protocol||this.connectionState==='unsupported'||['requesting permission','connecting'].includes(this.connectionState);
     this.moyuButton.hidden=!!this.connection;
-    this.moyuButton.disabled=!this.moyu||this.connectButton.disabled;
+    this.moyuButton.disabled=!this.moyu||this.connectionState==='unsupported'||['requesting permission','connecting'].includes(this.connectionState);
     this.settingsButton.hidden=!connected;
     if (this.reportedConnection !== connected) {
       this.reportedConnection = connected;

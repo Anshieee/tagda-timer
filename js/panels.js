@@ -1158,7 +1158,7 @@ function bluetoothCubeRow(app) {
   const detail = el('span', { class:'sub', text:t('Pair a GAN or MoYu cube via Bluetooth · standard 3×3 practice') });
   const status = el('span', { class:'smart-device-state', role:'status', 'aria-live':'polite' });
   const connect = el('button', { type:'button', class:'smart-device-connect', text:t('Connect GAN'), disabled:true });
-  const moyu = el('button', { type:'button', class:'smart-device-connect smart-device-moyu', text:t('Connect MoYu'), disabled:true,
+  const moyu = el('button', { type:'button', class:'smart-device-connect smart-device-moyu', text:t('Connect MoYu V11 AI'), disabled:true,
     onclick:() => run(() => app.connectSmartCube('moyu')) });
   const configure = el('button', { type:'button', class:'ghost-btn sm', text:t('Configure'), hidden:true,
     onclick:() => app.openSmartCubeSettings() });

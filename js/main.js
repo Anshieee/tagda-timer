@@ -4766,7 +4766,7 @@ document.addEventListener('smart-cube-connection-change', event => {
   if (app.settings.inputMode !== 'smart') app.setSetting('inputMode', 'smart');
 });
 app.connectSmartCube = brand => {
-  if (!smartCube?.protocol) return Promise.reject(new Error(t('Bluetooth is still loading. Try again.')));
+  if (!(brand === 'moyu' ? smartCube?.moyu : smartCube?.protocol)) return Promise.reject(new Error(t('Bluetooth is still loading. Try again.')));
   smartCubeInputRequested = true;
   return smartCube.connect(brand).finally(() => {
     // FACELETS can arrive after the initial command resolves. Keep the intent

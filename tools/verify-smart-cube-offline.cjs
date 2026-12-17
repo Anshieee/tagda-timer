@@ -18,7 +18,7 @@ const {chromium}=require('@playwright/test');
     await page.waitForFunction(()=>window.tagdatimer?.scramble?.scramble,null,{timeout:60000});
     await page.evaluate(()=>tagdatimer.setSetting('inputMode','smart'));
     await page.waitForFunction(()=>document.querySelector('#smart-cube-wrap button')&&!document.querySelector('#smart-cube-wrap button').disabled);
-    for(const name of ['Connect GAN','Connect MoYu'])assert.equal(await page.getByRole('button',{name,exact:true}).isEnabled(),true,`${name} is enabled offline`);
+    for(const name of ['Connect GAN','Connect MoYu V11 AI'])assert.equal(await page.getByRole('button',{name,exact:true}).isEnabled(),true,`${name} is enabled offline`);
     for(const brand of ['gan','moyu'])await page.evaluate(async brand=>{
       const {SmartCubeController}=await import('/js/smart-cube.js'),{Timer}=await import('/js/timer.js'),core=await import('/js/smart-cube-core.js'),db=await import('/js/db.js');
       const host=document.createElement('div');document.body.append(host);let done,serial=0,facelets=core.scrambleState('L B D F2 R U');

@@ -401,3 +401,21 @@ Changed implementation files: `js/smart-cube*.js`, `js/cube3.js`, `js/timer.js`,
 Firebase rules, `package.json`/lockfile, `vendor/gan/`, and the smart-cube
 build/verification scripts. The protocol is pinned to gan-web-bluetooth 3.0.2;
 its bundled dependency notices are under `vendor/gan/`.
+
+### MoYu WeiLong V11 AI preview
+
+Use **Connect MoYu V11 AI** in Settings or Your cubes in desktop Chrome or
+Edge. The upstream MoYu32 driver recognizes a 3x3 advertisement family, not
+individual firmware versions. The original #249 author reported hardware
+pairing and a timed solve on Windows Chrome. This hardened build was checked
+with simulated Bluetooth inputs; it still needs physical pairing, normal
+turns, timed save, and reconnect retested before release. Middle slices, other
+models, and mobile Bluetooth are not verified here. Do not use a production profile
+for hardware verification unless you want test solves stored in that profile.
+
+The browser bundle is checked in. For maintainers rebuilding it, check out
+`https://github.com/poliva/smartcube-web-bluetooth` at
+`2077416d6c828ec926dee424cf1bbfe4c0f25a47`, install its pinned dependencies
+with `npm ci --ignore-scripts` there, and run
+`npm run build:moyu -- /path/to/upstream-checkout` here. The ordinary Tagda
+install/deploy does not need a Git dependency.
