@@ -240,7 +240,73 @@ export async function fontsReady() {
    Card 1 — one solve: time, scramble, and the cube it makes
    --------------------------------------------------------- */
 
-export async function drawSolveCard(solve, { index = null } = {}) {
+// A cross-origin cover without CORS would make the entire PNG unexportable.
+function songCover(url) {
+  if (!url) return null;
+  return new Promise(resolve => {
+    const img = new Image();
+    const timer = setTimeout(() => finish(null), 2000);
+    function finish(value) {
+      clearTimeout(timer);
+      img.onload = img.onerror = null;
+      resolve(value);
+    }
+    img.crossOrigin = 'anonymous';
+    img.onload = () => finish(img);
+    img.onerror = () => finish(null);
+    img.src = url;
+  });
+}
+
+function paintSong(ctx, y, song, cover) {
+  ctx.save();
+  ctx.translate(74, y);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  const green = '#1ed760';
+  ctx.fillStyle = 'rgba(7,9,24,0.84)';
+  rr(ctx, 0, 0, W - 148, 118, 26);
+  ctx.fill();
+  if (cover) {
+    ctx.save();
+    rr(ctx, 15, 15, 88, 88, 9);
+    ctx.clip();
+    ctx.drawImage(cover, 15, 15, 88, 88);
+    ctx.restore();
+  }
+  const x = cover ? 126 : 30;
+  const line = (text, baseline, weight, size, color) => {
+    const fitted = fitOrClip(ctx, text, 660 - x, SANS, weight, size, 23);
+    ctx.fillStyle = color;
+    ctx.fillText(fitted.text, x, baseline);
+  };
+  line(song.title, song.artist ? 52 : 71, 750, 33, '#fff');
+  if (song.artist) line(song.artist, 89, 500, 26, '#c3c0d2');
+
+  ctx.fillStyle = green;
+  [12, 25, 40, 21, 32, 15].forEach((h, i) => {
+    rr(ctx, 684 + i * 9, 59 - h / 2, 5, h, 3);
+    ctx.fill();
+  });
+  ctx.font = `750 26px ${SANS}`;
+  ctx.fillText('Spotify', 813, 68);
+  ctx.translate(785, 59);
+  ctx.beginPath();
+  ctx.arc(0, 0, 18, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#101217';
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 3; i++) {
+    ctx.lineWidth = 3 - i * 0.4;
+    ctx.beginPath();
+    ctx.moveTo(-12 + i * 1.4, -6 + i * 5);
+    ctx.quadraticCurveTo(1, -10 + i * 5, 12 - i * 1.4, -3 + i * 5);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+export async function drawSolveCard(solve, { index = null, song = null } = {}) {
   await fontsReady();
   const c = themeColors();
   const logo = await logoImage();
@@ -249,7 +315,13 @@ export async function drawSolveCard(solve, { index = null } = {}) {
      scramble. No cube preview — a net for one leg of five says nothing. */
   const relay = Array.isArray(solve.relay) && solve.relay.length ? solve.relay : null;
   const rowH = relay && relay.length > 8 ? 74 : 92;
-  const H = relay ? Math.max(1080, 470 + relay.length * rowH + (solve.comment ? 280 : 190)) : 1350;
+  // Relay rows have a fixed height. Give the strip its own space, including
+  // clearance below the last row or the second line of a comment.
+  const H = relay
+    ? Math.max(1080, 470 + relay.length * rowH + (solve.comment ? 280 : 190) + (song ? 188 : 0))
+    : 1350;
+  const songY = H - 124 - 30 - 118; // footer, gap, strip
+  const cover = song ? await songCover(song.artUrl) : null;
   const cv = document.createElement('canvas');
   cv.width = W; cv.height = H;
   const ctx = cv.getContext('2d');
@@ -278,10 +350,11 @@ export async function drawSolveCard(solve, { index = null } = {}) {
     })), { rowH, tagW: 110 });
   } else {
     const n = cubeSizeFor(solve.event);
-    const netH = n ? 300 : 0;
-    y = paintScramble(ctx, c, y + 46, (solve.scramble || '—').replace(/\n/g, ' '), { maxLines: n ? 3 : 9 });
+    const maxLines = n ? 3 : song && solve.comment ? 7 : 9;
+    y = paintScramble(ctx, c, y + 46, (solve.scramble || '—').replace(/\n/g, ' '), { maxLines });
     if (n) {
       const top = y + 44;
+      const netH = song ? Math.min(260, songY - top - (solve.comment ? 118 : 30)) : 300;
       drawNet(ctx, faceletsFor(solve.scramble, n), n, 74, top, W - 148, netH);
       y = top + netH;
     }
@@ -294,6 +367,7 @@ export async function drawSolveCard(solve, { index = null } = {}) {
       .forEach((ln, i) => ctx.fillText(ln, 74, y + 56 + i * 34));
   }
 
+  if (song) paintSong(ctx, songY, song, cover);
   paintFooter(ctx, H, c);
   return cv;
 }

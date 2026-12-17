@@ -106,6 +106,7 @@ const MIGRATIONS = {
     s.spotifyClientId ??= '';
     s.spotifyTint ??= 'accent';
     s.spotifyNowPlaying ??= false;
+    s.spotifyShareCard ??= false;
     s.showSpotifyPanel ??= true;
   },
   // v6 — panels became dockable tiles. They start where they always were, so
@@ -289,6 +290,7 @@ export const DEFAULTS = {
   spotifyClientId: '',          // yours, from developer.spotify.com/dashboard
   spotifyTint: 'accent',        // accent | background | both
   spotifyNowPlaying: false,     // print the track under the scramble
+  spotifyShareCard: false,      // save a local song snapshot for single-solve cards
   showSpotifyPanel: true,       // the now-playing card in the sidebar
   spotifyGradient: true,        // album colours drive the background (shader and gradient)
   featuredReel: FEATURED_REEL,  // an Instagram reel URL pinned in the About panel

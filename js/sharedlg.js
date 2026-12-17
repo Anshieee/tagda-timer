@@ -165,9 +165,9 @@ const stamp = (ts) => new Date(ts || Date.now()).toISOString().slice(0, 10);
 const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
 /** One solve: time, scramble, and the scrambled cube. */
-export async function shareSolve(solve, { index = null } = {}) {
+export async function shareSolve(solve, { index = null, song = null } = {}) {
   toast(t('Rendering card…'));
-  const canvas = await drawSolveCard(solve, { index });
+  const canvas = await drawSolveCard(solve, { index, song });
   const value = fmtResult(eff(solve), isMoveResult(solve));
   present(canvas, {
     title: t('Share this solve'),

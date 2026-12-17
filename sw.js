@@ -18,7 +18,7 @@
    index.html on every deploy so users get it on their next visit instead.
    =========================================================== */
 
-const CACHE = 'tagda-v19'; // Never cache stats sharing API responses.
+const CACHE = 'tagda-v20'; // Add MoYu smart cube support; never cache stats sharing API responses.
 
 /* ponytail: time-based pickup of JS-only deploys; a build-step version file
    would make it instant if 3 days ever feels too slow. */
@@ -34,7 +34,8 @@ const PRECACHE = ['/', '/index.html',
   '/js/smart-cube-analysis.js', '/js/smart-cube-algorithms.js', '/js/smart-cube-gyro.js', '/js/cube3.js',
   '/js/sync-auth.js', '/js/sync.js', '/js/sync-queue.js', '/js/inspection-setting.js',
   '/js/stats-share-client.js', '/js/stats-share-ui.js',
-  '/js/algs.js', '/js/algsets.js', '/vendor/gan/gan-3.0.2.js'];
+  '/js/algs.js', '/js/algsets.js', '/vendor/gan/gan-3.0.2.js',
+  '/vendor/moyu/moyu.js'];
 
 /** Content-hashed or never-edited-in-place: safe to serve from cache forever. */
 function isImmutable(url) {
