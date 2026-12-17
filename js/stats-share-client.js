@@ -9,9 +9,22 @@ export async function statsShareRequest(user, path = '/share', method = 'GET', f
   if (!r.ok) throw new Error(`stats-share-${r.status}`);
   return r.json();
 }
-export function watchStatsSharing(sdk, user, { request = statsShareRequest, delay = 2000, retry = 5000 } = {}) {
-  let stopped = false, enabled = false, timer = null, running = false, dirty = false, backoff = retry;
+/* A refresh that fails leaves the public feed unserved (the Worker drops the
+ * published snapshot), so the owner is told: an open settings row listens for
+ * this, and the next successful refresh clears it. */
+function staleNotice(stale) {
+  try { globalThis.dispatchEvent?.(new CustomEvent('stats-share:stale', { detail: { stale } })); }
+  catch { /* no window here: nothing to tell */ }
+}
+export function watchStatsSharing(sdk, user,
+    { request = statsShareRequest, delay = 2000, retry = 5000, notify = staleNotice } = {}) {
+  let stopped = false, enabled = false, stale = false, timer = null, running = false, dirty = false, backoff = retry;
   let controller = null;
+  function setStale(next) {
+    if (stale === next) return;
+    stale = next;
+    notify(next);
+  }
   function schedule(wait = delay) {
     if (stopped || !enabled) return;
     dirty = true;
@@ -26,8 +39,9 @@ export function watchStatsSharing(sdk, user, { request = statsShareRequest, dela
     try {
       await request(user, '/refresh', 'POST', fetch, controller.signal);
       backoff = retry;
+      setStale(false);
     } catch {
-      if (!stopped && enabled) { dirty = true; backoff = Math.min(backoff * 2, 60000); }
+      if (!stopped && enabled) { setStale(true); dirty = true; backoff = Math.min(backoff * 2, 60000); }
     } finally {
       controller = null; running = false;
       if (dirty) schedule(backoff === retry ? delay : backoff);
@@ -37,8 +51,8 @@ export function watchStatsSharing(sdk, user, { request = statsShareRequest, dela
     if (stopped) return;
     enabled = typeof snap.val() === 'string' && /^[a-f0-9]{64}$/.test(snap.val());
     if (enabled) schedule();
-    else { clearTimeout(timer); timer = null; dirty = false; controller?.abort(); }
-  }, () => { enabled = false; dirty = false; clearTimeout(timer); timer = null; controller?.abort(); });
+    else { setStale(false); clearTimeout(timer); timer = null; dirty = false; controller?.abort(); }
+  }, () => { enabled = false; setStale(false); dirty = false; clearTimeout(timer); timer = null; controller?.abort(); });
   const online = () => schedule(0);
   globalThis.addEventListener?.('online', online);
   return { changed: schedule, stop() {

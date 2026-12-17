@@ -64,7 +64,7 @@ try {
     await call(solvePath, { auth, allowed: false });
     await call(solvePath, { method: 'PUT', auth, body: solve, allowed: false });
   }
-  assert.deepEqual(await api('/share', 'GET', owner, 200), { enabled: false, updatedAt: null });
+  assert.deepEqual(await api('/share', 'GET', owner, 200), { enabled: false, stale: false, updatedAt: null });
   await api('', 'GET', `tt1.alice.${'a'.repeat(64)}`, 404);
   for (const auth of [undefined, other, reader, anonymousOwner]) {
     await call(sharePath, { method: 'PUT', auth, body: fixture, allowed: false });
@@ -102,6 +102,32 @@ try {
   await api('', 'GET', first, 404);
   await call(exact, { auth: reader, allowed: false });
   await api('', 'GET', second, 200);
+
+  // A refresh that fails writes the out-of-date marker instead of a snapshot
+  // (the Worker drops the published copy). The rules accept that record and
+  // the reader account cannot read the old snapshot any more.
+  const secondHash = await digest(second), secondPath = `${sharePath}/snapshots/${secondHash}`;
+  await call(sharePath, { method: 'PUT', auth: owner, body: { digest: secondHash, stale: true } });
+  assert.deepEqual(await api('/share', 'GET', owner, 200), { enabled: true, stale: true, updatedAt: null });
+  await call(secondPath, { auth: reader, allowed: false });
+  await api('', 'GET', second, 404);
+  await call(sharePath, { method: 'PUT', auth: other, body: { digest: secondHash, stale: true }, allowed: false });
+  // A good refresh publishes again and clears the marker.
+  const republished = (await api('/share', 'POST', owner, 200)).token;
+  assert.equal((await api('/share', 'GET', owner, 200)).stale, false);
+  await call(`${sharePath}/snapshots/${await digest(republished)}`, { auth: reader });
+
+  // A second consenting owner: a key reads only the account it names, on that
+  // account's exact active digest, and never another account's share.
+  const carol = token('carol'), carolShare = 'users/carol/statsShare';
+  await call('users/carol/solves/c1', { method: 'PUT', auth: carol, body: { id: 'c1', event: '333', createdAt: 200, timeMs: 8000, penalty: 'none' } });
+  const carolToken = (await api('/share', 'POST', carol, 200)).token;
+  const carolHash = await digest(carolToken);
+  await call(`${carolShare}/snapshots/${carolHash}`, { auth: reader });
+  await call(`${carolShare}/snapshots/${await digest(republished)}`, { auth: reader, allowed: false });
+  assert.deepEqual((await api('', 'GET', carolToken, 200)).solves,
+    [{ event: '333', createdAt: 200, unit: 'ms', value: 8000, penalty: 'none', result: 8000 }]);
+  await call(carolShare, { auth: reader, allowed: false });
 
   // Capture a real ETag, revoke, and verify that the stale conditional write
   // cannot resurrect the revoked record under the real rules/REST engine.

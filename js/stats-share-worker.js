@@ -11,6 +11,11 @@ const EVENTS = new Set('333 222 444 555 666 777 333bf 333fm 333oh clock minx pyr
 const SHARE = '/api/v1/stats/share';
 const READ = '/api/v1/stats';
 const REFRESH = '/api/v1/stats/refresh';
+/* One Firebase snapshot read per public read, and one source read plus one
+ * write per refresh: that is the load these limits exist to bound. */
+const READ_PER_MINUTE = 60;
+const REFRESH_PER_MINUTE = 30;
+const MAX_LIMIT_KEYS = 4096;
 const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 export async function digest(token) {
   return hex(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))));
@@ -18,6 +23,29 @@ export async function digest(token) {
 function issueToken(uid) {
   return `tt1.${uid}.${hex(crypto.getRandomValues(new Uint8Array(32)))}`;
 }
+/* Server-side rate limits: a fixed one-minute window per credential, keyed by
+ * the token's digest and by the owner's UID, never by the token itself. Kept
+ * in this isolate, so a burst spread across many isolates passes more than the
+ * stated limit; docs/stats-sharing.md says that plainly instead of implying a
+ * global cap. Returns 0 when the call may proceed, else seconds to wait. */
+export function limiter({ limit, windowMs = 60_000, now = Date.now } = {}) {
+  const hits = new Map();
+  return (key) => {
+    const at = now(), held = hits.get(key);
+    if (!held || at >= held.reset) {
+      if (hits.size >= MAX_LIMIT_KEYS) {
+        for (const [k, v] of hits) if (at >= v.reset) hits.delete(k);
+        // A flood of live keys restarts every window rather than growing memory.
+        if (hits.size >= MAX_LIMIT_KEYS) hits.clear();
+      }
+      hits.set(key, { reset: at + windowMs, count: 1 });
+      return 0;
+    }
+    held.count += 1;
+    return held.count > limit ? Math.max(1, Math.ceil((held.reset - at) / 1000)) : 0;
+  };
+}
+const LIMITS = { read: limiter({ limit: READ_PER_MINUTE }), refresh: limiter({ limit: REFRESH_PER_MINUTE }) };
 function headers(cors = false) {
   return { 'cache-control': 'private, no-store, max-age=0', 'content-type': 'application/json; charset=utf-8',
     'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
@@ -112,10 +140,29 @@ async function publish(db, uid, token, etag, hash) {
   if (!w.ok) throw new Error('share write');
   return true;
 }
+/* A refresh that fails after the owner deleted a solve must not keep serving
+ * the copy that still has it. Drop the published snapshot and keep the digest,
+ * so the same token still names the same share and the owner is told it is out
+ * of date. A refused conditional write means someone else wrote first, and
+ * their state stands. */
+async function unpublish(db, uid, token, etag, hash) {
+  const r = await db(sharePath(uid), token, { method: 'PUT', headers: { 'If-Match': etag },
+    body: JSON.stringify({ digest: hash, stale: true }) });
+  return r.ok;
+}
+async function publishOrPause(db, uid, token, etag, hash, served = true) {
+  try {
+    return await publish(db, uid, token, etag, hash);
+  } catch (error) {
+    // Nothing was ever served, so there is no copy to stop serving.
+    if (served) await unpublish(db, uid, token, etag, hash).catch(() => {});
+    throw error;
+  }
+}
 /* Dependency injection keeps the Worker route independently testable without
  * Firebase credentials. claims() is only a routing hint until rules accept
  * the exact same token on the owner's private share path. */
-export async function statsShare(request, env, { claims, customToken, fetcher = fetch }) {
+export async function statsShare(request, env, { claims, customToken, fetcher = fetch, limits = LIMITS }) {
   const url = new URL(request.url), path = url.pathname, method = request.method;
   const cors = path === READ;
   const db = (p, t, i, q) => database(env, p, t, i, q, fetcher);
@@ -129,6 +176,8 @@ export async function statsShare(request, env, { claims, customToken, fetcher = 
       const match = supplied && TOKEN.exec(supplied);
       if (!match) return fail(401, 'share-token-required', true);
       const hash = await digest(supplied);
+      const wait = limits.read(hash);
+      if (wait) return fail(429, 'rate-limited', true, { 'retry-after': String(wait) });
       const reader = await customToken(env, STATS_READER_UID);
       if (!reader) return fail(503, 'sharing-unavailable', true);
       const r = await db(`${sharePath(match[1])}/snapshots/${hash}`, reader);
@@ -147,12 +196,18 @@ export async function statsShare(request, env, { claims, customToken, fetcher = 
     // Reject cross-origin management calls; never authorize by cookies.
     const origin = request.headers.get('origin');
     if (origin && origin !== url.origin) return fail(403, 'origin');
+    // Enabling, rotating and refreshing each read the whole solve history.
+    if (method === 'POST') {
+      const wait = limits.refresh(uid);
+      if (wait) return fail(429, 'rate-limited', false, { 'retry-after': String(wait) });
+    }
     const state = await readShare(db, uid, token);
     if (state.denied) return fail(401, 'account-required');
     const hash = activeDigest(state.value);
     if (path === SHARE && method === 'GET') {
       const snap = hash && state.value.snapshots?.[hash];
-      return json(200, { enabled: !!hash, updatedAt: Number.isSafeInteger(snap?.updatedAt) ? snap.updatedAt : null });
+      return json(200, { enabled: !!hash, stale: state.value?.stale === true,
+        updatedAt: Number.isSafeInteger(snap?.updatedAt) ? snap.updatedAt : null });
     }
     if (path === SHARE && method === 'DELETE') {
       const r = await db(sharePath(uid), token, { method: 'DELETE' });
@@ -162,14 +217,16 @@ export async function statsShare(request, env, { claims, customToken, fetcher = 
     if (path === SHARE) {
       if (!await customToken(env, STATS_READER_UID)) return fail(503, 'sharing-unavailable');
       const secret = issueToken(uid);
-      if (!await publish(db, uid, token, state.etag, await digest(secret))) return fail(409, 'share-changed-retry');
-      return json(200, { enabled: true, token: secret });
+      if (!await publishOrPause(db, uid, token, state.etag, await digest(secret), !!state.value)) {
+        return fail(409, 'share-changed-retry');
+      }
+      return json(200, { enabled: true, stale: false, token: secret });
     }
     if (!hash) return json(200, { enabled: false });
     // A stale refresh cannot resurrect revoked or rotated credentials. A CAS
     // failure is retried by the signed-in client using fresh cloud state.
-    if (!await publish(db, uid, token, state.etag, hash)) return fail(409, 'share-changed-retry');
-    return json(200, { enabled: true });
+    if (!await publishOrPause(db, uid, token, state.etag, hash)) return fail(409, 'share-changed-retry');
+    return json(200, { enabled: true, stale: false });
   } catch (error) {
     // Do not log error strings: fetch exceptions can contain a credential URL.
     return fail(error instanceof TooLarge ? 413 : 502, error instanceof TooLarge ? 'snapshot-too-large' : 'upstream', cors);
