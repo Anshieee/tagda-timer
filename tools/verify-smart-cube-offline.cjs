@@ -39,8 +39,30 @@ const {chromium}=require('@playwright/test');
       ['R','U','F',"F'","U'","R'"].forEach(turn);
       for(let i=0;i<30&&!done;i++)await new Promise(r=>setTimeout(r,50));
       if(!done||!(await db.SmartCaptures.get(done.id)))throw new Error('Offline capture failed');
+      if(brand==='moyu'){
+        await c.saveTask;
+        let saved=c.lastCapture.id;
+        for(let i=0;i<40&&c.attemptState!=='saved';i++)await new Promise(r=>setTimeout(r,20));
+        if(c.attemptState!=='saved')throw new Error('First solve did not finish');
+        ['R','U','F',"F'"].forEach(turn);
+        if(c.attemptState!=='running')throw new Error('Second solve was not running before disconnect');
+        const stale=receive;
+        await c.disconnect('Synthetic disconnect');
+        for(let i=0;i<40&&done.id===saved;i++)await new Promise(r=>setTimeout(r,20));
+        if(done.id===saved||done.completeness!=='interrupted'||done.penalty!=='DNF')throw new Error('Disconnect did not preserve only a DNF');
+        await c.saveTask;
+        for(let i=0;i<40&&c.attemptState!=='interrupted';i++)await new Promise(r=>setTimeout(r,20));
+        facelets=core.SOLVED;
+        c.protocol={cubeTimestampLinearFit:protocol.cubeTimestampLinearFit,connectGanCube:()=>Promise.resolve({deviceName:'Synthetic GAN',
+          events$:{subscribe(fn){receive=fn;return {unsubscribe(){}};}},
+          sendCubeCommand:async({type})=>{if(type==='REQUEST_FACELETS')receive({type:'FACELETS',serial,facelets});},disconnect:async()=>{}})};
+        await c.connect('gan');
+        stale({type:'DISCONNECT'});
+        await Promise.resolve();
+        if(c.connectionState!=='connected'||c.brand!=='gan')throw new Error('Stale MoYu listener affected GAN');
+      }
       c.dispose();host.remove();
     },brand);
-    console.log('PASS: first-load service-worker assets, offline reload, arbitrary-state scramble guidance and offline atomic solve/capture recording for GAN and MoYu');
+    console.log('PASS: first-load service-worker assets, offline reload, arbitrary-state scramble guidance and offline atomic solve/capture recording for GAN and MoYu; interrupted MoYu solve marked DNF and stale event ignored after switching to GAN');
   } finally {await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
