@@ -54,7 +54,7 @@ const overlaps = (a, b) => a.left < b.right && a.right > b.left
 
     for (const [width, height] of [
       [1280, 720], [1220, 720], [1194, 944], [1101, 680], [976, 1220], [960, 900], [900, 620],
-      [861, 640], [860, 640], [760, 800], [641, 440], [880, 400], [1300, 420],
+      [861, 640], [860, 640], [760, 1000], [760, 800], [641, 440], [880, 400], [1300, 420],
     ]) {
       await resize(width, height);
       const boxes = await layout();
@@ -65,7 +65,7 @@ const overlaps = (a, b) => a.left < b.right && a.right > b.left
         `${size}: long time and penalty fit the timer column`);
       assert.ok(Math.abs((boxes.clock.left + boxes.clock.right) / 2 - boxes.clientWidth / 2) <= 2,
         `${size}: digits are horizontally centered in the page`);
-      if (height > 900 && width <= 1220) {
+      if (height > 900 && width <= 860) {
         assert.ok(Math.abs((boxes.clock.top + boxes.clock.bottom) / 2 - height / 2) <= 2,
           `${size}: digits are vertically centered when there is enough room`);
       }
@@ -77,7 +77,7 @@ const overlaps = (a, b) => a.left < b.right && a.right > b.left
       assert.ok(!overlaps(boxes.stats, boxes.times), `${size}: stats and history have separate tiles`);
       assert.ok(boxes.scrollWidth <= boxes.clientWidth + 1, `${size}: no sideways page scroll`);
     }
-    console.log('PASS: centered digits, long times, scramble, preview, stats and history fit at 13 resized viewports');
+    console.log('PASS: centered digits, long times, scramble, preview, stats and history fit at desktop and compact viewports');
 
     for (const width of [1160, 1100, 1030, 950, 880, 804, 727, 650]) {
       await resize(width, 790);
@@ -118,6 +118,30 @@ const overlaps = (a, b) => a.left < b.right && a.right > b.left
     await resize(1440, 900);
     await page.waitForFunction(() => tagdatimer.layoutEditor.active);
     assert.deepEqual(await page.evaluate(() => tagdatimer.settings.widgetLayouts), saved);
+    // Exit the grid editor to exercise the separate legacy desktop docks.
+    await page.evaluate(async () => {
+      await tagdatimer.setSetting('widgetLayouts', null);
+      await tagdatimer.setSetting('interactiveResizing', false);
+      await tagdatimer.setSetting('tiles', { times: { dock: 'right' }, stats: { dock: 'left' } });
+    });
+    const docks = () => page.evaluate(() => [
+      document.querySelector('#panel-times').dataset.dock,
+      document.querySelector('#panel-stats').dataset.dock,
+    ]);
+    for (const [width, height] of [[1200, 800], [900, 620], [861, 561]]) {
+      await resize(width, height);
+      assert.deepEqual(await docks(), ['right', 'left'], 'desktop must honor saved docks at '+width+'x'+height);
+      assert.notEqual(await page.locator('#app').evaluate(el => getComputedStyle(el).overflowY), 'auto',
+        'desktop must not use the scrolling compact grid');
+    }
+    for (const [width, height] of [[860, 800], [1440, 560], [390, 844]]) {
+      await resize(width, height);
+      assert.deepEqual(await docks(), ['left', 'right']);
+      assert.equal(await page.locator('body').evaluate(el => el.classList.contains('ph')), width <= 640);
+    }
+    await resize(1200, 800);
+    assert.deepEqual(await docks(), ['right', 'left'], 'compact mode must not overwrite saved docks');
+    console.log('PASS: laptop and phone breakpoints preserve desktop placement');
     assert.deepEqual(errors, []);
     console.log('PASS: short-window fallback restores the saved desktop layout when enlarged');
   } finally {

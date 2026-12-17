@@ -69,7 +69,7 @@ const allows = (id, dock) => (ALLOWED[id] || []).includes(dock);
 
 /* The compact workspace uses the standard rails while the desktop arrangement
    is kept in settings for when there is room for it again. */
-const compact = matchMedia('(max-width: 1220px), (max-height: 560px)');
+const compact = matchMedia('(max-width: 860px), (max-height: 560px)');
 export const tilesEnabled = () => !compact.matches;
 
 const cfgOf = (settings, id) => ({ ...DEFAULT_TILES[id], ...(settings.tiles?.[id] || {}) });

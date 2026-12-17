@@ -5122,7 +5122,7 @@ body:not(.ph, .layout-custom, .zen, .sotd, .fmc, [data-input="virtual"], [data-i
 body:not(.ph, .layout-custom, .zen, .sotd, .fmc, [data-input="virtual"], [data-input="smart"]) #timer-display {
   font-size: min(var(--timer-size), var(--clock-fit));
 }
-@media (width > 1220px) and (height > 560px) {
+@media (width > 860px) and (height > 560px) {
   body:not(.layout-custom, .zen, .sotd, .fmc, [data-input="virtual"], [data-input="smart"]) #timer-core {
     left: var(--timer-left, 50%);
   }
@@ -5133,7 +5133,7 @@ body:not(.ph, .layout-custom, .zen, .sotd, .fmc, [data-input="virtual"], [data-i
 
 /* Keep the preview in a grid cell beside the timer. The stage shares its
    tracks with the app, so the history and stats start below both of them. */
-@media (640px < width <= 1220px), (width > 640px) and (max-height: 560px) {
+@media (640px < width <= 860px), (width > 640px) and (max-height: 560px) {
   body:not(.ph, .layout-custom, .zen, .sotd, .scrambles-only) {
     #app {
       --preview-track: min(calc(118px * var(--cube-scale) + 16px), 25%, calc(24dvh + 16px));
