@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { statsShare, digest, STATS_READER_UID } from '../js/stats-share-worker.js';
+import { guardRuntime } from '../js/stats-share-guard.fixture.mjs';
 
 const base = new URL(process.env.RTDB || 'http://127.0.0.1:9000');
 assert.ok(base.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(base.hostname)
@@ -34,7 +35,16 @@ async function call(path, { method = 'GET', auth, body, headers = {}, allowed = 
 }
 const userPath = 'users/alice', sharePath = `${userPath}/statsShare`;
 const solvePath = `${userPath}/solves/s1`;
-const env = { RTDB_URL: base.origin, RTDB_NS: namespace };
+const guard = guardRuntime();
+// The real database, reached through a fetcher that can fail one class of
+// write, to reproduce a refresh whose snapshot write fails while the database
+// still holds and serves the previous copy.
+let breakWrites = false;
+const fetcher = async (url, init = {}) => {
+  if (breakWrites && init.method === 'PUT' && String(url).includes('/statsShare')) throw new Error('database write failed');
+  return fetch(url, init);
+};
+const env = { RTDB_URL: base.origin, RTDB_NS: namespace, STATS_GUARD: guard.namespace };
 const claims = jwt => {
   try { return JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString()); } catch { return null; }
 };
@@ -42,7 +52,7 @@ const claims = jwt => {
 // database rules, not this test harness. No production token minting is used.
 const route = (path = '', method = 'GET', auth) => statsShare(new Request(`https://tagda.invalid/api/v1/stats${path}`, {
   method, headers: auth ? { authorization: `Bearer ${auth}` } : {},
-}), env, { claims, customToken: async (_, uid) => { assert.equal(uid, STATS_READER_UID); return reader; } });
+}), env, { claims, customToken: async (_, uid) => { assert.equal(uid, STATS_READER_UID); return reader; }, fetcher });
 async function api(path, method, auth, status) {
   const r = await route(path, method, auth);
   assert.equal(r.status, status, `${method} API${path}: ${r.status}`);
@@ -116,6 +126,24 @@ try {
   const republished = (await api('/share', 'POST', owner, 200)).token;
   assert.equal((await api('/share', 'GET', owner, 200)).stale, false);
   await call(`${sharePath}/snapshots/${await digest(republished)}`, { auth: reader });
+
+  // A refresh whose snapshot write fails, with the database otherwise healthy:
+  // the copy is still in the database and still readable by the reader account,
+  // so only the out-of-date flag can be what stops it being served.
+  const livePath = `${sharePath}/snapshots/${await digest(republished)}`;
+  await call(livePath, { auth: reader });
+  breakWrites = true;
+  const failedRefresh = await route('/refresh', 'POST', owner);
+  assert.equal(failedRefresh.status, 502, `a failed refresh answers 502, not ${failedRefresh.status}`);
+  checks++;
+  await call(livePath, { auth: reader });
+  await api('', 'GET', republished, 404);
+  assert.deepEqual(await api('/share', 'GET', owner, 200), { enabled: true, stale: true, updatedAt: null });
+  breakWrites = false;
+  await api('/refresh', 'POST', owner, 200);
+  await call(livePath, { auth: reader });
+  await api('', 'GET', republished, 200);
+  assert.equal((await api('/share', 'GET', owner, 200)).stale, false);
 
   // A second consenting owner: a key reads only the account it names, on that
   // account's exact active digest, and never another account's share.

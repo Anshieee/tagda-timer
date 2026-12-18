@@ -52,6 +52,9 @@ import { sectionOf, spec, valid } from './js/config-table.js';
 import { SCHEDULER_UID, RATER_UID } from './js/config-rules.js';
 import { START, PAIR_CAP, judgeRound, roundUpdate, ratedView, pairKey, dayKey } from './js/elo.js';
 import { statsShare } from './js/stats-share-worker.js';
+// The statistics API's global state (rate-limit counters, out-of-date flags)
+// lives in this Durable Object; wrangler.jsonc binds it as STATS_GUARD.
+export { StatsGuard } from './js/stats-share-guard.js';
 
 const DAY_MS = 86_400_000;
 const IST_MS = 19_800_000;            // the day starts at 00:00 IST (js/dayid.js)

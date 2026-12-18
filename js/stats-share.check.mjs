@@ -3,19 +3,23 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import worker from '../worker.js';
-import { statsShare, digest, limiter, projectSolve, projectSource, responseSnapshot, MAX_ROWS, STATS_READER_UID } from './stats-share-worker.js';
+import { statsShare, digest, projectSolve, projectSource, responseSnapshot, MAX_ROWS, STATS_READER_UID } from './stats-share-worker.js';
+import { LIMITS } from './stats-share-guard.js';
+import { guardRuntime } from './stats-share-guard.fixture.mjs';
 import { watchStatsSharing, changesSolves } from './stats-share-client.js';
 
 const owner = 'owner000000000000000000';
 const other = 'other000000000000000000';
 const forged = 'forged00000000000000000';
 const reader = 'reader00000000000000000';
-const env = { RTDB_URL: 'https://example.invalid', RTDB_NS: 'test' };
 const uid = 'owner1';
 const user = { uid };
-const permissive = () => ({ read: limiter({ limit: 1000 }), refresh: limiter({ limit: 1000 }) });
-const fixture = ({ limits = permissive() } = {}) => {
-  let state = null, version = 0, mint = true, beforePut = null, failSource = false;
+
+/* The fake database and the Worker's calls into it. One backend can be shared
+ * by several Worker module instances, which is how the cross-isolate test
+ * gives two isolates one account and one database. */
+function backend() {
+  let state = null, version = 0, mint = true, beforePut = null, failSource = false, failWrite = false;
   let source = { a: { id: 'a', event: '333', createdAt: 100, timeMs: 9000, penalty: '+2', comment: 'PRIVATE', scramble: 'PRIVATE', sessionId: 'PRIVATE' } };
   const calls = [];
   const response = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), { status, headers });
@@ -38,6 +42,8 @@ const fixture = ({ limits = permissive() } = {}) => {
     if (method === 'DELETE') { state = null; version++; return response(null); }
     if (method === 'PUT') {
       if (beforePut) { const f = beforePut; beforePut = null; await f(); }
+      // The whole database refuses writes, as it would when it is down.
+      if (failWrite) return response(null, 500);
       if (init.headers['If-Match'] !== `"${version}"`) return response(null, 412);
       state = JSON.parse(init.body);
       if (state.snapshots?.[state.digest]) state.snapshots[state.digest].updatedAt = 500 + version++;
@@ -46,10 +52,21 @@ const fixture = ({ limits = permissive() } = {}) => {
     }
     return response(null, 405);
   };
+  return {
+    fetcher, calls,
+    get state() { return state; }, get mint() { return mint; }, set mint(x) { mint = x; },
+    set source(x) { source = x; }, set beforePut(x) { beforePut = x; },
+    set failSource(x) { failSource = x; }, set failWrite(x) { failWrite = x; },
+  };
+}
+const fixture = ({ share = statsShare, guard = guardRuntime(), binding = true, store = backend() } = {}) => {
   const claims = token => ({ sub: token === other ? 'other1' : uid, firebase: { sign_in_provider: 'google.com' } });
-  const customToken = async (e, id) => { assert.equal(id, STATS_READER_UID); return mint ? reader : null; };
-  const req = (path, method = 'GET', token, headers = {}) => statsShare(new Request(`https://tagda.invalid/api/v1/stats${path}`, { method, headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers } }), env, { claims, customToken, fetcher, limits });
-  return { req, calls, get state() { return state; }, set source(x) { source = x; }, set mint(x) { mint = x; }, set beforePut(x) { beforePut = x; }, set failSource(x) { failSource = x; } };
+  const customToken = async (e, id) => { assert.equal(id, STATS_READER_UID); return store.mint ? reader : null; };
+  const env = { RTDB_URL: 'https://example.invalid', RTDB_NS: 'test', ...(binding ? { STATS_GUARD: guard.namespace } : {}) };
+  const req = (path, method = 'GET', token, headers = {}) => share(new Request(`https://tagda.invalid/api/v1/stats${path}`, { method, headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers } }), env, { claims, customToken, fetcher: store.fetcher });
+  return { req, calls: store.calls, guard, env, store,
+    get state() { return store.state; }, set source(x) { store.source = x; }, set mint(x) { store.mint = x; },
+    set beforePut(x) { store.beforePut = x; }, set failSource(x) { store.failSource = x; }, set failWrite(x) { store.failWrite = x; } };
 };
 async function enable(f) { const r = await f.req('/share', 'POST', owner); assert.equal(r.status, 200); return (await r.json()).token; }
 
@@ -182,7 +199,7 @@ test('forged claim with wrong provider and unsupported management paths are deni
   assert.equal((await f.req('/rotate', 'POST', owner)).status, 404);
   const r = await statsShare(new Request('https://tagda.invalid/api/v1/stats/share', {
     method: 'POST', headers: { authorization: `Bearer ${owner}` },
-  }), env, { claims: () => ({ sub: uid, firebase: { sign_in_provider: 'anonymous' } }),
+  }), f.env, { claims: () => ({ sub: uid, firebase: { sign_in_provider: 'anonymous' } }),
     customToken: async () => assert.fail('unexpected mint'), fetcher: async () => assert.fail('unexpected database call') });
   assert.equal(r.status, 401);
 });
@@ -201,6 +218,10 @@ test('actual Worker dispatch protects API routes and preserves static asset fall
   assert.equal((await req('/api/v1/stats/share')).status, 401);
   assert.equal((await req('/api/v1/stats/unknown')).status, 404);
   assert.equal(await (await req('/')).text(), 'asset');
+  // The entrypoint routes a well-formed key through the STATS_GUARD binding,
+  // and refuses the read when the binding is absent instead of serving it.
+  const unbound = await req('/api/v1/stats', 'GET', { authorization: `Bearer tt1.someone.${'a'.repeat(64)}` });
+  assert.equal(unbound.status, 503);
 });
 
 test('actual service worker never intercepts or caches statistics requests', async () => {
@@ -258,8 +279,9 @@ function multi() {
   };
   const claims = token => (sources.has(token) ? { sub: token, firebase: { sign_in_provider: 'google.com' } } : null);
   const customToken = async (e, id) => { assert.equal(id, STATS_READER_UID); return reader; };
+  const env = { RTDB_URL: 'https://example.invalid', STATS_GUARD: guardRuntime().namespace };
   const req = (path, method = 'GET', token) => statsShare(new Request(`https://tagda.invalid/api/v1/stats${path}`, {
-    method, headers: token ? { Authorization: `Bearer ${token}` } : {} }), env, { claims, customToken, fetcher, limits: permissive() });
+    method, headers: token ? { Authorization: `Bearer ${token}` } : {} }), env, { claims, customToken, fetcher });
   return { req, calls };
 }
 const until = async (check, ms = 500) => {
@@ -348,6 +370,49 @@ test('a failed refresh stops serving the old copy and reports the share out of d
   assert.deepEqual((await (await f.req('', 'GET', token)).json()).solves, []);
 });
 
+/* The property the database alone cannot provide: when the write that would
+ * carry the out-of-date marker fails too, the old copy must still stop being
+ * served. The fixture keeps the published snapshot in place, exactly as a
+ * failed write would, so only the Durable Object can be what refuses it. */
+test('a refresh that fails because the database write fails still stops the public read', async () => {
+  const f = fixture();
+  const token = await enable(f);
+  assert.equal((await f.req('', 'GET', token)).status, 200);
+  const stillPublished = JSON.stringify(f.state);
+  f.source = { b: { id: 'b', event: '333', createdAt: 200, timeMs: 12000, penalty: 'none' } };
+  f.failWrite = true;
+  assert.equal((await f.req('/refresh', 'POST', owner)).status, 502);
+  assert.equal(JSON.stringify(f.state), stillPublished, 'the database still holds the old copy');
+  assert.equal((await f.req('', 'GET', token)).status, 404, 'and it is not served');
+  assert.deepEqual(await (await f.req('/share', 'GET', owner)).json(), { enabled: true, stale: true, updatedAt: null });
+  // Nothing about the database changed, so a later successful refresh is what
+  // brings the same token back.
+  f.failWrite = false;
+  assert.equal((await f.req('/refresh', 'POST', owner)).status, 200);
+  assert.deepEqual((await (await f.req('', 'GET', token)).json()).solves.map(s => s.createdAt), [200]);
+  assert.equal((await (await f.req('/share', 'GET', owner)).json()).stale, false);
+});
+
+test('an unavailable guard fails closed instead of serving uncounted or maybe-stale data', async () => {
+  const f = fixture({ binding: false });
+  const token = `tt1.${uid}.${'a'.repeat(64)}`;
+  const read = await f.req('', 'GET', token);
+  assert.equal(read.status, 503);
+  assert.equal(read.headers.get('access-control-allow-origin'), '*');
+  assert.equal(f.calls.length, 0, 'no database call before the guard answers');
+  assert.equal((await f.req('/refresh', 'POST', owner)).status, 503);
+  // With no share at all there is nothing to be stale, so the status answer
+  // does not need the object; with a live share it does.
+  assert.deepEqual(await (await f.req('/share', 'GET', owner)).json(), { enabled: false, stale: false, updatedAt: null });
+  const broken = fixture();
+  const live = await enable(broken);
+  broken.guard.break();
+  const refused = await broken.req('', 'GET', live);
+  assert.equal(refused.status, 503);
+  assert.equal(refused.headers.get('retry-after'), null);
+  assert.equal((await broken.req('/share', 'GET', owner)).status, 503);
+});
+
 test('the watcher reports a failed refresh as out of date and clears it after a good one', async () => {
   let listener, calls = 0, fail = true;
   const notices = [];
@@ -364,24 +429,108 @@ test('the watcher reports a failed refresh as out of date and clears it after a 
   } finally { w.stop(); }
 });
 
-test('server-side rate limits cap public reads and refreshes before Firebase is touched', async () => {
-  let clock = 1_000_000;
-  const now = () => clock;
-  const f = fixture({ limits: { read: limiter({ limit: 2, now }), refresh: limiter({ limit: 2, now }) } });
-  const token = await enable(f);                                        // one refresh call
-  assert.equal((await f.req('', 'GET', token)).status, 200);
-  assert.equal((await f.req('', 'GET', token)).status, 200);
-  const beforeRead = f.calls.length;
+/* The rate limit is the property under test, so these use the real thresholds
+ * from the Worker rather than a small injected one. */
+test('the global limit holds across two Worker instances that share no memory', async () => {
+  const isolateA = await import('../js/stats-share-worker.js?isolate=a');
+  const isolateB = await import('../js/stats-share-worker.js?isolate=b');
+  assert.notEqual(isolateA.statsShare, isolateB.statsShare, 'two module instances, two isolate states');
+  assert.equal(isolateA.limiter, undefined, 'no per-isolate counter is left to bypass');
+  assert.equal(isolateB.limiter, undefined);
+  const store = backend(), guard = guardRuntime();
+  const first = fixture({ share: isolateA.statsShare, guard, store });
+  const second = fixture({ share: isolateB.statsShare, guard, store });
+  const token = await enable(first);
+  for (let i = 0; i < LIMITS.READ / 2; i++) {
+    assert.equal((await first.req('', 'GET', token)).status, 200, `read ${i + 1} in the first instance`);
+  }
+  // A different module instance, a different isolate: the same counted window.
+  for (let i = 0; i < LIMITS.READ / 2; i++) {
+    assert.equal((await second.req('', 'GET', token)).status, 200, `read ${i + 1} in the second instance`);
+  }
+  const before = store.calls.length;
+  const limited = await second.req('', 'GET', token);
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get('access-control-allow-origin'), '*');
+  const retryAfter = Number(limited.headers.get('retry-after'));
+  assert.ok(retryAfter > 0 && retryAfter <= 60, `retry-after is a whole window: ${retryAfter}`);
+  assert.equal(store.calls.length, before, 'the limited read never reached Firebase');
+  assert.equal((await first.req('', 'GET', token)).status, 429, 'the first instance is limited by the same count');
+});
+
+test('the counted window is durable, so an evicted object still holds it', async () => {
+  const f = fixture();
+  const token = await enable(f);
+  for (let i = 0; i < LIMITS.READ; i++) assert.equal((await f.req('', 'GET', token)).status, 200);
+  // Every object instance is gone; only its storage remains, as after eviction.
+  f.guard.restart();
   const limited = await f.req('', 'GET', token);
   assert.equal(limited.status, 429);
-  assert.equal(limited.headers.get('retry-after'), '60');
-  assert.equal(limited.headers.get('access-control-allow-origin'), '*');
-  assert.equal(f.calls.length, beforeRead, 'a limited read never reaches Firebase');
-  assert.equal((await f.req('/refresh', 'POST', owner)).status, 200);    // second refresh call
-  const beforeRefresh = f.calls.length;
+  assert.ok(Number(limited.headers.get('retry-after')) > 0);
+});
+
+test('a second key, and refreshes for a second account, have their own windows', async () => {
+  const f = fixture();
+  const first = await enable(f);
+  for (let i = 0; i < LIMITS.READ; i++) assert.equal((await f.req('', 'GET', first)).status, 200);
+  assert.equal((await f.req('', 'GET', first)).status, 429);
+  // Rotation gives a new digest and therefore a new read window.
+  const second = await enable(f);
+  assert.equal((await f.req('', 'GET', second)).status, 200);
+  // Refreshes are counted per account: 30 a minute, and the two enables used two.
+  let spent = 2;
+  while (spent < LIMITS.REFRESH) {
+    assert.equal((await f.req('/refresh', 'POST', owner)).status, 200, `refresh ${spent + 1}`);
+    spent++;
+  }
+  const refreshLimited = await f.req('/refresh', 'POST', owner);
+  assert.equal(refreshLimited.status, 429);
+  const before = f.calls.length;
   assert.equal((await f.req('/refresh', 'POST', owner)).status, 429);
-  assert.equal(f.calls.length, beforeRefresh, 'a limited refresh never reads the source');
-  clock += 60_000;                                                       // a fresh window
-  assert.equal((await f.req('', 'GET', token)).status, 200);
-  assert.equal((await f.req('/refresh', 'POST', owner)).status, 200);
+  assert.equal(f.calls.length, before, 'a limited refresh never reads the source');
+  // Another account is unaffected.
+  const g = fixture();
+  assert.equal((await g.req('/refresh', 'POST', owner)).status, 200);
+});
+
+test('the guard object itself: one window, and a failure newer than a success wins', async () => {
+  const g = guardRuntime();
+  const call = (name, body) => g.namespace.get(g.namespace.idFromName(name))
+    .fetch('https://guard.invalid/', { method: 'POST', body: JSON.stringify(body) }).then(r => r.json());
+  for (let i = 0; i < 3; i++) assert.deepEqual(await call('read:h1', { op: 'limit', limit: 3 }), { allowed: true, retryAfter: 0 });
+  const refused = await call('read:h1', { op: 'limit', limit: 3 });
+  assert.equal(refused.allowed, false);
+  assert.equal(refused.retryAfter, 60);
+  assert.equal((await call('read:h2', { op: 'limit', limit: 3 })).allowed, true, 'another key has its own window');
+
+  const one = (await call('share:u', { op: 'begin' })).seq;
+  const two = (await call('share:u', { op: 'begin' })).seq;
+  assert.deepEqual([one, two], [1, 2]);
+  assert.equal((await call('share:u', { op: 'fail', seq: two })).stale, true);
+  // A success from the older attempt arrived late; the newer failure stands.
+  assert.equal((await call('share:u', { op: 'ok', seq: one })).stale, true);
+  assert.equal((await call('share:u', { op: 'ok', seq: two })).stale, false);
+  assert.equal((await call('share:u', { op: 'state' })).stale, false);
+  // The flag survives the object being restarted, because it is in storage.
+  g.restart();
+  assert.equal((await call('share:u', { op: 'state' })).stale, false);
+  const three = (await call('share:u', { op: 'begin' })).seq;
+  await call('share:u', { op: 'fail', seq: three });
+  g.restart();
+  assert.equal((await call('share:u', { op: 'state' })).stale, true);
+  assert.equal((await call('share:u', { op: 'reset' })).stale, false);
+  assert.equal((await call('share:u', { op: 'state' })).stale, false);
+});
+
+test('the window is a minute wide and retry-after counts down to it', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const g = guardRuntime();
+  const call = body => g.namespace.get(g.namespace.idFromName('read:h'))
+    .fetch('https://guard.invalid/', { method: 'POST', body: JSON.stringify(body) }).then(r => r.json());
+  assert.equal((await call({ op: 'limit', limit: 1 })).allowed, true);
+  assert.equal((await call({ op: 'limit', limit: 1 })).retryAfter, 60);
+  t.mock.timers.tick(30_000);
+  assert.equal((await call({ op: 'limit', limit: 1 })).retryAfter, 30);
+  t.mock.timers.tick(30_000);
+  assert.equal((await call({ op: 'limit', limit: 1 })).allowed, true, 'a new minute starts a new window');
 });
